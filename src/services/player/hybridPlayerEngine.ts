@@ -8,7 +8,8 @@ import type {
 } from '../../core/types';
 import { upgradeThumbnailUrl } from '../../core/formatters';
 import {
-  resolveAudioStreamCandidates,
+  getPrefetchedOrResolveAudioStream,
+  prefetchAudioStream,
   resolvePipedAudioStreamUrl,
 } from '../../data/api/musicmuClient';
 import {
@@ -482,6 +483,9 @@ class HybridPlayerEngine {
     if (typeof options.shuffle === 'boolean') this.latestShuffle = options.shuffle;
     if (options.repeatMode) this.latestRepeatMode = options.repeatMode;
 
+    // Prefetch upcoming track stream URLs in the background so transitions start instantly
+    this.prefetchUpcomingStreams();
+
     this.stopProgressLoop();
     this.pauseWebEnginesSilently();
 
@@ -537,7 +541,7 @@ class HybridPlayerEngine {
 
     // Tier 2: HTML5 <audio> Direct Stream (background-tab & mobile lock-screen capable)
     if (shouldTryDirectAudio) {
-      const candidates = await resolveAudioStreamCandidates(track.id);
+      const candidates = await getPrefetchedOrResolveAudioStream(track.id);
       if (seq !== this.loadSequenceId) return;
 
       for (const streamUrl of candidates) {
@@ -870,6 +874,18 @@ class HybridPlayerEngine {
     }
   }
 
+  private prefetchUpcomingStreams(): void {
+    const queue = this.latestQueue;
+    if (!queue || queue.length < 2) return;
+    // Prefetch the next 3 upcoming tracks' stream URLs in the background.
+    const start = Math.min(this.latestQueueIndex + 1, queue.length - 1);
+    const end = Math.min(start + 3, queue.length);
+    for (let i = start; i < end; i++) {
+      const t = queue[i];
+      if (t && t.id) prefetchAudioStream(t.id);
+    }
+  }
+
   private setStatus(status: PlaybackStatus, errorMessage?: string): void {
     this.status = status;
     if (status === 'playing') {
@@ -990,7 +1006,7 @@ class HybridPlayerEngine {
 
       // Web / Mobile Browser: try seamless handoff from YouTube IFrame to direct <audio> stream
       const seq = ++this.loadSequenceId;
-      const candidates = await resolveAudioStreamCandidates(track.id);
+      const candidates = await getPrefetchedOrResolveAudioStream(track.id);
       for (const url of candidates) {
         const ok = await this.tryLoadHtmlAudio(url, resumePos, true, seq);
         if (ok) {

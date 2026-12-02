@@ -63,6 +63,25 @@ public final class ZenStreamResolver {
         streamCache.remove(videoId);
     }
 
+    /**
+     * Resolves and caches stream URLs for the given video IDs in the background
+     * so that track transitions start instantly without a fresh HTTP probe.
+     * Failures are swallowed — a later on-demand resolve will still work.
+     */
+    public void prefetch(@NonNull List<String> videoIds) {
+        if (videoIds == null || videoIds.isEmpty()) return;
+        for (String id : videoIds) {
+            if (id == null || id.trim().isEmpty()) continue;
+            String key = id.trim();
+            if (streamCache.containsKey(key)) continue;
+            try {
+                resolveForVideoId(key);
+            } catch (Exception ignored) {
+                // Best-effort prefetch; on-demand resolve will retry later
+            }
+        }
+    }
+
     @NonNull
     public DataSpec resolveDataSpec(@NonNull DataSpec dataSpec) throws IOException {
         Uri uri = dataSpec.uri;
@@ -131,6 +150,9 @@ public final class ZenStreamResolver {
                 conn.setReadTimeout(8000);
                 conn.setRequestMethod("GET");
                 conn.setRequestProperty("User-Agent", USER_AGENT);
+                conn.setRequestProperty("Accept", "*/*");
+                conn.setRequestProperty("Accept-Encoding", "identity");
+                conn.setRequestProperty("Connection", "keep-alive");
                 if (isMusicmuHost(parsedUrl.getHost())) {
                     conn.setRequestProperty("Referer", MUSICMU_REFERER);
                 }

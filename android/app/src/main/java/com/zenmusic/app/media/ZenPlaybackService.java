@@ -512,7 +512,26 @@ public class ZenPlaybackService extends Service {
             mainHandler.postDelayed(progressLoopRunnable, 350L);
         }
 
+        // Prefetch upcoming stream URLs so track transitions start instantly without a fresh HTTP probe
+        prefetchUpcomingStreams(safeStart);
+
         maybeExtendRadioInBackground(initial.id, safeStart);
+    }
+
+    private void prefetchUpcomingStreams(int currentIndex) {
+        if (nativeQueue == null || nativeQueue.isEmpty()) return;
+        List<String> ids = new ArrayList<>();
+        int count = Math.min(nativeQueue.size(), currentIndex + 3);
+        for (int i = currentIndex + 1; i < count; i++) {
+            ZenTrackItem t = nativeQueue.get(i);
+            if (t != null && t.id != null) ids.add(t.id);
+        }
+        if (ids.isEmpty()) return;
+        if (backgroundExecutor != null) {
+            backgroundExecutor.execute(() -> streamResolver.prefetch(ids));
+        } else {
+            streamResolver.prefetch(ids);
+        }
     }
 
     public void syncQueueFromPlugin(
