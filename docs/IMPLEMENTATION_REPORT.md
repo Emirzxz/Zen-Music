@@ -38,16 +38,17 @@ Berdasarkan audit dan konfirmasi spesifikasi:
 2. **Hybrid Audio + YouTube Official**:
    - Dalam mode **Hybrid**, mesin mencoba memuat stream audio langsung (`op=audio`) untuk pemutaran latar belakang yang hemat CPU/RAM, dan secara otomatis beralih ke **Official YouTube IFrame Player API** pada detik yang sama apabila stream langsung tidak tersedia.
    - Pengguna juga dapat memilih mode **YouTube IFrame Resmi** kapan saja melalui halaman **Profile / Settings**.
-3. **Android Foreground Service, Lock Screen & Audio Focus**:
-   - `ZenPlaybackService.java` mengelola `MediaSessionCompat` + `NotificationCompat.MediaStyle` (tombol *Previous*, *Play/Pause*, *Next*, *Seek*) sesuai standar Android 14 (`FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK`).
-   - `ZenMediaPlugin.java` menangani `AudioFocusRequest` (*ducking* saat ada notifikasi masuk, jeda saat kehilangan fokus audio) serta `AudioManager.ACTION_AUDIO_BECOMING_NOISY` (jeda otomatis saat *earphone*/Bluetooth dilepas).
+3. **Android Native Background Playback (`ExoPlayer` Media3 + `ZenPlaybackService` + `ZenBackgroundWebView`)**:
+   - **Native Foreground Audio Engine**: `ZenPlaybackService.java` menjalankan **Jetpack Media3 `ExoPlayer` (`1.3.1`)** secara langsung di dalam *Foreground Service* (`FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK`) dengan `C.WAKE_MODE_NETWORK` (`PARTIAL_WAKE_LOCK` CPU + `WifiLock`), bebas dari pembekuan WebView saat aplikasi diminimalkan atau layar mati berjam-jam.
+   - **Smart Stream Resolver (`ZenStreamResolver.java`)**: Menyelesaikan stream `zentrack://stream/<videoId>` melalui `op=audio` Musicmu (mendukung *binary stream* langsung, *redirect* CDN HTTP 302, maupun respons JSON) lengkap dengan *fallback* otomatis, manajemen antrean native tanpa memutus lagu aktif, serta pengambilan rekomendasi **Autoplay Radio** (`op=radio`) langsung dari Java saat layar terkunci.
+   - **Hand-Off Video-ke-Audio & WebView Guard (`ZenBackgroundWebView.java`)**: Saat pengguna menonton tab **Video** (`YouTube IFrame`) lalu menekan tombol Home atau mematikan layar, `HybridPlayerEngine` otomatis memindahkan pemutaran pada detik yang sama ke mesin audio latar belakang, disertai `ZenBackgroundWebView` untuk menjaga kelangsungan pemutaran pada mode *fallback* dan kontrol penuh `MediaSessionCompat` di *Lock Screen*.
 
 ---
 
 ## 4. Hasil Verifikasi Build & Pengujian
 
 1. **Pemeriksaan Tipe Statis (`tsc --noEmit`)**: Lulus dengan **0 error**.
-2. **Unit & Integration Testing (`npm test` / Vitest)**: **4 suite, 12 pengujian lulus 100%**, mencakup:
+2. **Unit & Integration Testing (`npm test` / Vitest)**: **5 suite, 15 pengujian lulus 100%**, mencakup:
    - Validasi integritas `musicmu-scrape.js` (`_ck()` SHA-256 header).
    - Akurasi parser lirik sinkron LRC, pemformatan durasi, dan peningkatan resolusi thumbnail.
    - Deduplikasi request konkuren pada `LruTtlCache` dan normalisasi data API hulu.

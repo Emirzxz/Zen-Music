@@ -123,7 +123,7 @@ export type RepeatMode = 'off' | 'all' | 'one';
 
 export type PlaybackEnginePreference = 'hybrid' | 'youtube_official';
 
-export type ActiveStreamEngine = 'youtube_iframe' | 'musicmu_audio';
+export type ActiveStreamEngine = 'native_exo' | 'musicmu_audio' | 'youtube_iframe';
 
 export type PlayerVisualTab = 'artwork' | 'video' | 'lyrics';
 
@@ -154,6 +154,7 @@ export interface PersistedPlaybackSnapshot {
 
 export interface AppSettings {
   playbackEngine: PlaybackEnginePreference;
+  backgroundPlayback: boolean;
   autoplayRadio: boolean;
   highQualityArtwork: boolean;
   preferVideoInFullscreen: boolean;

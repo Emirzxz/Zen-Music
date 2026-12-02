@@ -1,3 +1,4 @@
+import { Capacitor } from '@capacitor/core';
 import type {
   ActiveStreamEngine,
   LyricsData,
@@ -46,7 +47,7 @@ const initialPlayerState: PlayerState = {
   repeatMode: 'off',
   volume: 0.9,
   muted: false,
-  activeEngine: 'youtube_iframe',
+  activeEngine: Capacitor.isNativePlatform() ? 'native_exo' : 'youtube_iframe',
   visualTab: 'artwork',
   lyrics: null,
   lyricsLoading: false,
@@ -86,6 +87,16 @@ function persistSnapshotNow(force = false): void {
   localPersistence.savePlaybackSnapshot(snap);
 }
 
+function syncEngineQueueState(): void {
+  const s = playerStore.getState();
+  hybridPlayerEngine.syncQueueMetadata({
+    queue: s.queue,
+    queueIndex: s.queueIndex,
+    shuffle: s.shuffle,
+    repeatMode: s.repeatMode,
+  });
+}
+
 async function fetchLyricsForCurrentTrack(track: Track): Promise<void> {
   playerStore.setState({ lyrics: null, lyricsLoading: true });
   const data = await catalogRepository.getLyrics(track.title, track.artist);
@@ -113,6 +124,7 @@ async function maybeExtendQueueWithRadio(seedTrack: Track): Promise<void> {
     const additions = radioTracks.filter((t) => !existingIds.has(t.id)).slice(0, 15);
     if (additions.length > 0) {
       playerStore.setState({ queue: [...latest.queue, ...additions] });
+      syncEngineQueueState();
       persistSnapshotNow(true);
     }
   } finally {
@@ -128,6 +140,8 @@ export const playerActions = {
     const settings = libraryStore.getState().settings;
     hybridPlayerEngine.configurePreferences({
       enginePreference: settings.playbackEngine,
+      backgroundPlayback: settings.backgroundPlayback,
+      autoplayRadio: settings.autoplayRadio,
       duckingEnabled: settings.audioFocusDucking,
       pauseOnDisconnect: settings.pauseOnHeadsetDisconnect,
     });
@@ -136,6 +150,8 @@ export const playerActions = {
       const latestSettings = libraryStore.getState().settings;
       hybridPlayerEngine.configurePreferences({
         enginePreference: latestSettings.playbackEngine,
+        backgroundPlayback: latestSettings.backgroundPlayback,
+        autoplayRadio: latestSettings.autoplayRadio,
         duckingEnabled: latestSettings.audioFocusDucking,
         pauseOnDisconnect: latestSettings.pauseOnHeadsetDisconnect,
       });
@@ -167,6 +183,7 @@ export const playerActions = {
         const st = playerStore.getState();
         if (st.sleepAtEndOfTrack) {
           playerStore.setState({ sleepAtEndOfTrack: false, status: 'paused' });
+          hybridPlayerEngine.syncSleepTimer(null, false);
           navigationActions.showToast('Sleep timer selesai — pemutaran dihentikan');
           return;
         }
@@ -188,15 +205,93 @@ export const playerActions = {
           void playerActions.togglePlayPause();
         }
       },
+      onNativeTrackTransition: (trackId, queueIndex, durationSec) => {
+        const st = playerStore.getState();
+        const resolvedIdx =
+          queueIndex >= 0 && queueIndex < st.queue.length && st.queue[queueIndex]?.id === trackId
+            ? queueIndex
+            : st.queue.findIndex((t) => t.id === trackId);
+        if (resolvedIdx === -1) return;
+
+        const nextTrack = st.queue[resolvedIdx];
+        if (!nextTrack || st.currentTrack?.id === nextTrack.id) return;
+
+        playerStore.setState({
+          currentTrack: nextTrack,
+          queueIndex: resolvedIdx,
+          positionSec: 0,
+          durationSec: durationSec > 0 ? durationSec : nextTrack.duration || 0,
+          errorMessage: null,
+        });
+
+        libraryActions.recordRecentlyPlayed(nextTrack);
+        persistSnapshotNow(true);
+        void fetchLyricsForCurrentTrack(nextTrack);
+        void maybeExtendQueueWithRadio(nextTrack);
+      },
+      onNativeQueueExtended: (addedTracks) => {
+        const st = playerStore.getState();
+        const existingIds = new Set(st.queue.map((t) => t.id));
+        const unique = addedTracks.filter((t) => !existingIds.has(t.id));
+        if (unique.length === 0) return;
+        playerStore.setState({ queue: [...st.queue, ...unique] });
+        persistSnapshotNow(true);
+      },
+      onNativeSleepTimerFired: () => {
+        if (sleepTimerInterval !== null) {
+          window.clearInterval(sleepTimerInterval);
+          sleepTimerInterval = null;
+        }
+        playerStore.setState({
+          sleepTimerTargetMs: null,
+          sleepAtEndOfTrack: false,
+          status: 'paused',
+        });
+        persistSnapshotNow(true);
+        navigationActions.showToast('Sleep timer selesai — selamat beristirahat');
+      },
+      onNativeWakeSync: (snap) => {
+        const st = playerStore.getState();
+        const updatedQueue = snap.tracks && snap.tracks.length > 0 ? snap.tracks : st.queue;
+        let nextIdx = st.queueIndex;
+        let nextTrack = st.currentTrack;
+
+        if (snap.trackId) {
+          const foundIdx =
+            snap.queueIndex >= 0 &&
+            snap.queueIndex < updatedQueue.length &&
+            updatedQueue[snap.queueIndex]?.id === snap.trackId
+              ? snap.queueIndex
+              : updatedQueue.findIndex((t) => t.id === snap.trackId);
+          if (foundIdx !== -1) {
+            nextIdx = foundIdx;
+            nextTrack = updatedQueue[foundIdx];
+          }
+        }
+
+        const trackChanged = Boolean(nextTrack && nextTrack.id !== st.currentTrack?.id);
+        playerStore.setState({
+          queue: updatedQueue,
+          queueIndex: nextIdx,
+          currentTrack: nextTrack,
+          positionSec: snap.positionSec,
+          durationSec:
+            snap.durationSec > 0 ? snap.durationSec : nextTrack?.duration || st.durationSec,
+          status: snap.status,
+        });
+
+        if (trackChanged && nextTrack) {
+          libraryActions.recordRecentlyPlayed(nextTrack);
+          void fetchLyricsForCurrentTrack(nextTrack);
+        }
+        persistSnapshotNow(true);
+      },
     });
 
     // Restore persisted playback state without unexpected autoplay
     const snap = localPersistence.getPlaybackSnapshot();
     if (snap && snap.currentTrack && snap.queue.length > 0) {
-      const safeIndex = Math.min(
-        Math.max(0, snap.queueIndex),
-        snap.queue.length - 1
-      );
+      const safeIndex = Math.min(Math.max(0, snap.queueIndex), snap.queue.length - 1);
       const track = snap.queue[safeIndex] || snap.currentTrack;
       playerStore.setState({
         currentTrack: track,
@@ -220,6 +315,7 @@ export const playerActions = {
           persistSnapshotNow(true);
         }
       });
+      document.addEventListener('pause', () => persistSnapshotNow(true));
       window.addEventListener('pagehide', () => persistSnapshotNow(true));
     }
   },
@@ -237,7 +333,8 @@ export const playerActions = {
     }
 
     const settings = libraryStore.getState().settings;
-    const prevTab = playerStore.getState().visualTab;
+    const prevState = playerStore.getState();
+    const prevTab = prevState.visualTab;
     const nextTab: PlayerVisualTab =
       prevTab === 'lyrics'
         ? 'lyrics'
@@ -264,6 +361,10 @@ export const playerActions = {
       autoplay: true,
       startSeconds: 0,
       forceYoutubeVideo: nextTab === 'video',
+      queue: nextQueue,
+      queueIndex: nextIndex,
+      shuffle: prevState.shuffle,
+      repeatMode: prevState.repeatMode,
     });
 
     void maybeExtendQueueWithRadio(track);
@@ -301,6 +402,10 @@ export const playerActions = {
         autoplay: true,
         startSeconds: st.positionSec,
         forceYoutubeVideo: st.visualTab === 'video',
+        queue: st.queue,
+        queueIndex: st.queueIndex,
+        shuffle: st.shuffle,
+        repeatMode: st.repeatMode,
       });
       return;
     }
@@ -377,16 +482,20 @@ export const playerActions = {
   },
 
   toggleShuffle(): void {
-    const next = !playerStore.getState().shuffle;
+    const st = playerStore.getState();
+    const next = !st.shuffle;
     playerStore.setState({ shuffle: next });
+    hybridPlayerEngine.setShuffleAndRepeat(next, st.repeatMode);
     persistSnapshotNow(true);
     navigationActions.showToast(next ? 'Mode acak diaktifkan' : 'Mode acak dinonaktifkan');
   },
 
   cycleRepeatMode(): void {
-    const cur = playerStore.getState().repeatMode;
+    const st = playerStore.getState();
+    const cur = st.repeatMode;
     const next: RepeatMode = cur === 'off' ? 'all' : cur === 'all' ? 'one' : 'off';
     playerStore.setState({ repeatMode: next });
+    hybridPlayerEngine.setShuffleAndRepeat(st.shuffle, next);
     persistSnapshotNow(true);
     const label =
       next === 'off' ? 'Ulangi: Mati' : next === 'all' ? 'Ulangi Semua Antrean' : 'Ulangi Satu Lagu';
@@ -406,9 +515,7 @@ export const playerActions = {
 
   async setVisualTab(tab: PlayerVisualTab): Promise<void> {
     playerStore.setState({ visualTab: tab });
-    if (tab === 'video') {
-      await hybridPlayerEngine.switchActiveEngineMode(true);
-    }
+    await hybridPlayerEngine.switchActiveEngineMode(tab === 'video');
   },
 
   playNextInQueue(track: Track): void {
@@ -419,13 +526,13 @@ export const playerActions = {
     }
     const copy = [...st.queue];
     const insertAt = Math.min(st.queueIndex + 1, copy.length);
-    // Remove duplicate ahead in queue if present
     const existingAhead = copy.findIndex((t, idx) => idx > st.queueIndex && t.id === track.id);
     if (existingAhead !== -1) {
       copy.splice(existingAhead, 1);
     }
     copy.splice(insertAt, 0, track);
     playerStore.setState({ queue: copy });
+    syncEngineQueueState();
     persistSnapshotNow(true);
     navigationActions.showToast(`"${track.title}" diputar berikutnya`);
   },
@@ -442,8 +549,9 @@ export const playerActions = {
     }
     const nextQueue = [...st.queue, track];
     playerStore.setState({ queue: nextQueue });
+    syncEngineQueueState();
     persistSnapshotNow(true);
-    navigationActions.showToast(`Ditambahkan ke antrean`);
+    navigationActions.showToast('Ditambahkan ke antrean');
   },
 
   removeFromQueue(index: number): void {
@@ -459,6 +567,7 @@ export const playerActions = {
     const copy = st.queue.filter((_, idx) => idx !== index);
     const nextQueueIndex = index < st.queueIndex ? st.queueIndex - 1 : st.queueIndex;
     playerStore.setState({ queue: copy, queueIndex: nextQueueIndex });
+    syncEngineQueueState();
     persistSnapshotNow(true);
   },
 
@@ -487,6 +596,7 @@ export const playerActions = {
     }
 
     playerStore.setState({ queue: copy, queueIndex: nextActive });
+    syncEngineQueueState();
     persistSnapshotNow(true);
   },
 
@@ -497,6 +607,7 @@ export const playerActions = {
       queue: [st.currentTrack],
       queueIndex: 0,
     });
+    syncEngineQueueState();
     persistSnapshotNow(true);
     navigationActions.showToast('Antrean berikutnya dibersihkan');
   },
@@ -509,18 +620,21 @@ export const playerActions = {
 
     if (option === null) {
       playerStore.setState({ sleepTimerTargetMs: null, sleepAtEndOfTrack: false });
+      hybridPlayerEngine.syncSleepTimer(null, false);
       navigationActions.showToast('Sleep timer dimatikan');
       return;
     }
 
     if (option === 'end_of_track') {
       playerStore.setState({ sleepTimerTargetMs: null, sleepAtEndOfTrack: true });
+      hybridPlayerEngine.syncSleepTimer(null, true);
       navigationActions.showToast('Pemutaran akan berhenti di akhir lagu ini');
       return;
     }
 
     const targetMs = Date.now() + option * 60 * 1000;
     playerStore.setState({ sleepTimerTargetMs: targetMs, sleepAtEndOfTrack: false });
+    hybridPlayerEngine.syncSleepTimer(targetMs, false);
     navigationActions.showToast(`Sleep timer disetel ${option} menit`);
 
     sleepTimerInterval = window.setInterval(() => {
@@ -535,6 +649,7 @@ export const playerActions = {
         sleepTimerInterval = null;
         hybridPlayerEngine.pause();
         playerStore.setState({ sleepTimerTargetMs: null });
+        hybridPlayerEngine.syncSleepTimer(null, false);
         navigationActions.showToast('Sleep timer selesai — selamat beristirahat');
       }
     }, 1000);

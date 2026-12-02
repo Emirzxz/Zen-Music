@@ -18,8 +18,9 @@
   - *Putar Berikutnya*, *Tambahkan ke Antrean*, ubah urutan lagu (*Move Up/Down*), hapus item, simpan antrean menjadi playlist, serta **Autoplay Radio** otomatis (`op=radio`).
 - **Pustaka Pribadi (Library)**:
   - **Lagu Disukai (Favorites)**, **Baru Diputar (Recently Played)** beserta hitungan putar, **Manajemen Playlist Pribadi** (buat, ubah judul/deskripsi, urutkan lagu, hapus), serta koleksi artis/playlist YouTube tersimpan.
-- **Kontrol Media Android, Lock Screen, Notifikasi & Audio Focus**:
-  - Integrasi ganda melalui Web `navigator.mediaSession` dan plugin Android native khusus (`ZenMediaPlugin.java` + `ZenPlaybackService.java`) yang mengelola `MediaSessionCompat`, `NotificationCompat.MediaStyle`, `AudioFocusRequest` (termasuk *ducking*), serta jeda otomatis saat *headset* terlepas (`ACTION_AUDIO_BECOMING_NOISY`).
+- **Pemutaran Latar Belakang Penuh (Background Playback), Lock Screen, Notifikasi & Audio Focus**:
+  - **Android Native Foreground ExoPlayer (`ZenPlaybackService.java` + `androidx.media3`)**: Memutar stream audio langsung di dalam *Foreground Service* native Android (`FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK`) dengan `WakeMode.NETWORK` (`PARTIAL_WAKE_LOCK` + `WifiLock`), perpindahan antrean otomatis (*auto-advance*) saat layar mati, perpanjangan **Autoplay Radio** native di latar belakang, *Sleep Timer* native, serta proteksi optimasi baterai Android.
+  - **Hand-Off Otomatis Video ke Background Audio & `ZenBackgroundWebView`**: Beralih mulus pada detik yang sama dari tampilan Video ke mesin audio latar belakang saat aplikasi diminimalkan atau layar dikunci, didukung kontrol penuh di *Lock Screen* & panel notifikasi (`MediaSessionCompat` + Web `navigator.mediaSession`).
 - **Pemulihan Status Pemutaran (Restore Playback State)**:
   - Menyimpan lagu aktif, daftar antrean, posisi detik terakhir, *shuffle*, *repeat*, dan volume secara lokal sehingga siap dilanjutkan kapan saja.
 

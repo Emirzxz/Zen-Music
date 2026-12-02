@@ -3,16 +3,24 @@ import type { DataSourceKind } from '../../core/types';
 
 const MUSICMU_DIRECT_URL = 'https://www.musicmu.my.id/api/a';
 
+const PIPED_FALLBACK_INSTANCES = [
+  'https://pipedapi.kavin.rocks',
+  'https://api.piped.private.coffee',
+];
+
 interface UpstreamResponse {
   data: unknown;
   source: DataSourceKind;
 }
 
 let serverProxyBlockedUntil = 0;
+let serverHealthCheckedAt = 0;
 let directBrowserBlockedUntil = 0;
 let lastDetectedSource: DataSourceKind = Capacitor.isNativePlatform()
   ? 'capacitor_native'
   : 'musicmu_server';
+
+const pipedAudioUrlCache = new Map<string, { url: string; expiresAt: number }>();
 
 export function getLastDetectedSource(): DataSourceKind {
   return lastDetectedSource;
@@ -20,6 +28,7 @@ export function getLastDetectedSource(): DataSourceKind {
 
 export function resetNetworkCircuitBreakers(): void {
   serverProxyBlockedUntil = 0;
+  serverHealthCheckedAt = 0;
   directBrowserBlockedUntil = 0;
 }
 
@@ -145,81 +154,97 @@ export async function requestMusicmuOp(
   throw new Error('UPSTREAM_MUSICMU_UNAVAILABLE');
 }
 
-/**
- * Resolves a playable direct audio stream URL for Hybrid Mode (`op=audio`).
- * Returns null if direct audio stream is unavailable so the player seamlessly uses Official YouTube IFrame.
- */
-export async function resolveMusicmuAudioStreamUrl(videoId: string): Promise<string | null> {
-  if (!videoId) return null;
+async function isServerStreamProxyHealthy(): Promise<boolean> {
+  if (Capacitor.isNativePlatform()) return false;
+  if (Date.now() < serverProxyBlockedUntil) return false;
+  if (Date.now() - serverHealthCheckedAt < 30_000) return true;
 
-  // On Android native, inspect op=audio via CapacitorHttp first
-  if (Capacitor.isNativePlatform()) {
-    try {
-      const response = await CapacitorHttp.request({
-        url: MUSICMU_DIRECT_URL,
-        method: 'GET',
-        params: { op: 'audio', id: videoId },
-        connectTimeout: 6500,
-        readTimeout: 6500,
-        headers: {
-          Referer: 'https://www.musicmu.my.id/',
-        },
-      });
-      if (response.status >= 200 && response.status < 300 && response.data) {
-        const d =
-          typeof response.data === 'string'
-            ? (() => {
-                try {
-                  return JSON.parse(response.data);
-                } catch {
-                  return null;
-                }
-              })()
-            : response.data;
-        if (d && typeof d === 'object') {
-          const direct = d.url || d.audioUrl || d.stream || d.src;
-          if (typeof direct === 'string' && direct.startsWith('http')) {
-            return direct;
-          }
-        }
-        return `${MUSICMU_DIRECT_URL}?op=audio&id=${encodeURIComponent(videoId)}`;
-      }
-    } catch {
-      // Fallback to YouTube IFrame
+  try {
+    const res = await fetchWithTimeout('/api/musicmu/health', { method: 'GET' }, 2000);
+    if (!res.ok) {
+      serverProxyBlockedUntil = Date.now() + 30_000;
+      return false;
     }
+    const data = (await res.json()) as { circuitOpen?: boolean };
+    if (data?.circuitOpen) {
+      serverProxyBlockedUntil = Date.now() + 45_000;
+      return false;
+    }
+    serverHealthCheckedAt = Date.now();
+    return true;
+  } catch {
+    serverProxyBlockedUntil = Date.now() + 30_000;
+    return false;
+  }
+}
+
+/**
+ * Resolves a fallback CORS-friendly direct audio stream URL via public Piped audio streams
+ * when running in a browser where cross-origin Referer headers cannot be customized.
+ */
+export async function resolvePipedAudioStreamUrl(videoId: string): Promise<string | null> {
+  if (!videoId) return null;
+  const cached = pipedAudioUrlCache.get(videoId);
+  if (cached && Date.now() < cached.expiresAt) {
+    return cached.url;
   }
 
-  // If Node server proxy is reachable, use /api/musicmu/audio or /api/musicmu/stream/:id
-  if (Date.now() >= serverProxyBlockedUntil) {
+  for (const base of PIPED_FALLBACK_INSTANCES) {
     try {
       const res = await fetchWithTimeout(
-        `/api/musicmu/audio?id=${encodeURIComponent(videoId)}`,
+        `${base}/streams/${encodeURIComponent(videoId)}`,
         { method: 'GET' },
-        5000
+        3500
       );
-      if (res.ok) {
-        const json = (await res.json()) as {
-          status?: boolean;
-          result?: Record<string, unknown> | string;
-        };
-        if (json?.status && json.result) {
-          if (typeof json.result === 'string' && json.result.startsWith('http')) {
-            return json.result;
-          }
-          if (typeof json.result === 'object') {
-            const candidate =
-              json.result.url || json.result.audioUrl || json.result.stream || json.result.src;
-            if (typeof candidate === 'string' && candidate.startsWith('http')) {
-              return candidate;
-            }
-          }
-        }
-        return `/api/musicmu/stream/${encodeURIComponent(videoId)}`;
+      if (!res.ok) continue;
+      const json = (await res.json()) as {
+        audioStreams?: Array<{ url?: string; mimeType?: string; bitrate?: number }>;
+      };
+      if (!Array.isArray(json?.audioStreams) || json.audioStreams.length === 0) continue;
+
+      const sorted = [...json.audioStreams]
+        .filter((s) => typeof s.url === 'string' && s.url.startsWith('http'))
+        .sort((a, b) => {
+          const aM4a = a.mimeType?.includes('mp4') ? 1 : 0;
+          const bM4a = b.mimeType?.includes('mp4') ? 1 : 0;
+          if (aM4a !== bM4a) return bM4a - aM4a;
+          return (b.bitrate || 0) - (a.bitrate || 0);
+        });
+
+      const best = sorted[0]?.url;
+      if (best) {
+        pipedAudioUrlCache.set(videoId, { url: best, expiresAt: Date.now() + 10 * 60 * 1000 });
+        return best;
       }
     } catch {
-      // Ignore and return null so Official YouTube IFrame handles playback cleanly
+      // Try next instance
     }
   }
-
   return null;
+}
+
+/**
+ * Returns ordered candidate URLs for HTML5 <audio> background playback without
+ * buffering the entire binary stream into memory first.
+ */
+export async function resolveAudioStreamCandidates(videoId: string): Promise<string[]> {
+  if (!videoId) return [];
+  const candidates: string[] = [];
+
+  if (await isServerStreamProxyHealthy()) {
+    candidates.push(`/api/musicmu/stream/${encodeURIComponent(videoId)}`);
+  }
+
+  // Direct Musicmu op=audio binary/redirect endpoint (played with no-cors <audio>)
+  candidates.push(`${MUSICMU_DIRECT_URL}?op=audio&id=${encodeURIComponent(videoId)}`);
+
+  return candidates;
+}
+
+/**
+ * Resolves the primary playable direct audio stream URL for Hybrid Mode (`op=audio`).
+ */
+export async function resolveMusicmuAudioStreamUrl(videoId: string): Promise<string | null> {
+  const candidates = await resolveAudioStreamCandidates(videoId);
+  return candidates[0] ?? null;
 }

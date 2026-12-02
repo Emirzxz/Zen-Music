@@ -19,6 +19,7 @@ const KEYS = {
 
 export const DEFAULT_APP_SETTINGS: AppSettings = {
   playbackEngine: 'hybrid',
+  backgroundPlayback: true,
   autoplayRadio: true,
   highQualityArtwork: true,
   preferVideoInFullscreen: false,

@@ -2,12 +2,14 @@ import React, { useRef, useState } from 'react';
 import { Capacitor } from '@capacitor/core';
 import {
   Activity,
+  BatteryCharging,
   CheckCircle2,
   Database,
   Download,
   Headphones,
   Info,
   Moon,
+  PlayCircle,
   Radio,
   ShieldCheck,
   Sliders,
@@ -17,6 +19,7 @@ import {
 import { getLastDetectedSource } from '../../data/api/musicmuClient';
 import { catalogRepository } from '../../data/repositories/catalogRepository';
 import { localPersistence } from '../../data/storage/localPersistence';
+import { zenMediaBridge } from '../../plugins/zenMediaPlugin';
 import { libraryActions, useLibraryStore } from '../../store/libraryStore';
 import { navigationActions } from '../../store/navigationStore';
 import { playerActions, usePlayerStore } from '../../store/playerStore';
@@ -40,7 +43,14 @@ export const ProfileSettingsPage: React.FC = () => {
 
   const [confirmReset, setConfirmReset] = useState(false);
   const [cacheVersion, setCacheVersion] = useState(0);
+  const [batteryUnrestricted, setBatteryUnrestricted] = useState<boolean | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  React.useEffect(() => {
+    if (Capacitor.isNativePlatform()) {
+      void zenMediaBridge.getBatteryOptimizationStatus().then(setBatteryUnrestricted);
+    }
+  }, []);
 
   const totalPlays = recentTracks.reduce((acc, r) => acc + r.playCount, 0);
   const cacheStats = catalogRepository.getCacheStats();
@@ -172,6 +182,56 @@ export const ProfileSettingsPage: React.FC = () => {
 
         {/* Toggles */}
         <div className="divide-y divide-white/[0.06] pt-1">
+          <SettingToggleRow
+            icon={<PlayCircle className="w-4 h-4 text-crimson-400" />}
+            title="Pemutaran Latar Belakang & Layar Mati"
+            description="Lagu tetap berputar tanpa henti saat berpindah aplikasi, kembali ke Home, atau layar terkunci."
+            checked={settings.backgroundPlayback}
+            onChange={(v) => {
+              libraryActions.updateSettings({ backgroundPlayback: v });
+              navigationActions.showToast(
+                v
+                  ? 'Pemutaran latar belakang diaktifkan'
+                  : 'Pemutaran latar belakang dinonaktifkan'
+              );
+            }}
+          />
+          {Capacitor.isNativePlatform() && (
+            <div className="flex items-center justify-between gap-4 py-3.5">
+              <div className="flex items-start gap-3 min-w-0">
+                <div className="mt-0.5 shrink-0">
+                  <BatteryCharging className="w-4 h-4 text-crimson-400" />
+                </div>
+                <div className="min-w-0">
+                  <p className="text-sm font-semibold text-zinc-100">
+                    Proteksi Anti-Henti Baterai (Android)
+                  </p>
+                  <p className="text-xs text-zinc-400 leading-relaxed mt-0.5">
+                    {batteryUnrestricted
+                      ? 'Aktif — sistem Android mengizinkan musik terus berjalan saat layar mati lama.'
+                      : 'Izinkan berjalan tanpa batas agar sistem penghemat baterai tidak menghentikan musik.'}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={async () => {
+                  const granted = await zenMediaBridge.requestIgnoreBatteryOptimizations();
+                  setBatteryUnrestricted(granted);
+                  if (granted) {
+                    navigationActions.showToast('Proteksi pemutaran latar belakang aktif');
+                  }
+                }}
+                className={`px-3 py-1.5 rounded-full text-xs font-semibold shrink-0 transition-colors ${
+                  batteryUnrestricted
+                    ? 'bg-emerald-500/15 border border-emerald-500/40 text-emerald-300'
+                    : 'bg-crimson-600 hover:bg-crimson-500 text-white'
+                }`}
+              >
+                {batteryUnrestricted ? 'Aktif' : 'Izinkan'}
+              </button>
+            </div>
+          )}
           <SettingToggleRow
             icon={<Radio className="w-4 h-4 text-crimson-400" />}
             title="Autoplay Radio Otomatis"
@@ -333,9 +393,11 @@ export const ProfileSettingsPage: React.FC = () => {
           <div className="p-3 rounded-xl bg-obsidian-900/70 border border-white/[0.05]">
             <span className="text-zinc-500 block">Stream Engine Saat Ini</span>
             <span className="text-zinc-200 font-medium mt-0.5 block">
-              {activeEngine === 'musicmu_audio'
-                ? 'Direct Audio Stream (Background Ready)'
-                : 'YouTube IFrame Player API'}
+              {activeEngine === 'native_exo'
+                ? 'Android Native ExoPlayer (Foreground Service)'
+                : activeEngine === 'musicmu_audio'
+                  ? 'Direct Audio Stream (Background Ready)'
+                  : 'YouTube IFrame Player API'}
             </span>
           </div>
           <div className="p-3 rounded-xl bg-obsidian-900/70 border border-white/[0.05]">

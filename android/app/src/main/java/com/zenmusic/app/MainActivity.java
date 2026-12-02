@@ -16,6 +16,11 @@ import com.zenmusic.app.media.ZenMediaPlugin;
 
 public class MainActivity extends BridgeActivity {
     private static final int REQ_POST_NOTIFICATIONS = 5001;
+    private static volatile boolean inForeground = false;
+
+    public static boolean isInForeground() {
+        return inForeground;
+    }
 
     @Override
     public void onCreate(Bundle savedInstanceState) {
@@ -32,6 +37,18 @@ public class MainActivity extends BridgeActivity {
         }
 
         requestNotificationPermissionIfNeeded();
+    }
+
+    @Override
+    public void onStart() {
+        super.onStart();
+        inForeground = true;
+    }
+
+    @Override
+    public void onStop() {
+        inForeground = false;
+        super.onStop();
     }
 
     private void requestNotificationPermissionIfNeeded() {
