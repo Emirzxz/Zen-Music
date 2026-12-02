@@ -72,8 +72,10 @@ public class ZenMediaPlugin extends Plugin {
         String artist = call.getString("artist", "");
         String artwork = call.getString("artwork", "");
         boolean isPlaying = Boolean.TRUE.equals(call.getBoolean("isPlaying", false));
-        long durationMs = call.getInt("durationMs", 0).longValue();
-        long positionMs = call.getInt("positionMs", 0).longValue();
+        Long durVal = call.getLong("durationMs", 0L);
+        Long posVal = call.getLong("positionMs", 0L);
+        long durationMs = durVal != null ? durVal : 0L;
+        long positionMs = posVal != null ? posVal : 0L;
 
         Intent serviceIntent = new Intent(getContext(), ZenPlaybackService.class);
         serviceIntent.setAction(ZenPlaybackService.ACTION_UPDATE);
