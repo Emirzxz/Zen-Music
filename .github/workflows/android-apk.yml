@@ -88,5 +88,5 @@ jobs:
 
             > ⚠️ Versi ini adalah **debug APK**, bukan produksi rilis *release*
             > (*unsigned/non-optimized*), ditujukan untuk pengujian dan demonstrasi.
-          allow_updates: true
-          allow_uploads: true
+          overwrite_files: true
+          make_latest: true
