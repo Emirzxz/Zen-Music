@@ -59,3 +59,28 @@ jobs:
         with:
           name: Zen-Music-debug-apk
           path: android/app/build/outputs/apk/debug/app-debug.apk
+
+      - name: Publish APK to GitHub Release (main only)
+        if: github.ref == 'refs/heads/main'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v1.0.0
+          name: Zen-Music v1.0.0 (Android Debug APK)
+          files: android/app/build/outputs/apk/debug/app-debug.apk
+          body: |
+            ## Zen-Music v1.0.0 — Android Debug APK
+
+            File **`app-debug.apk`** di bawah ini di-*build* otomatis via GitHub Actions
+            dari cabang `main`. File ini dapat di-*install* langsung pada perangkat Android
+            (setelah mengaktifkan **Sumber Tidak Diketahui** di pengaturan keamanan).
+
+            **Fitur yang tersedia:**
+            - Katalog musik YouTube via `musicmu-scrape.js`
+            - Hybrid Player: Direct Audio Stream (`op=audio`) + Official YouTube IFrame
+            - **Background Playback penuh** via Jetpack Media3 ExoPlayer Foreground Service
+            - Kontrol Lock Screen, Notifikasi, Audio Focus, Auto-advance & Autoplay Radio
+            - Library, Liked Songs, Recently Played, Playlist, Search & Home
+
+            > ⚠️ Versi ini adalah **debug APK**, bukan produksi rilis *release*
+            > (*unsigned/non-optimized*), ditujukan untuk pengujian dan demonstrasi.
+          generate_release_notes: true
