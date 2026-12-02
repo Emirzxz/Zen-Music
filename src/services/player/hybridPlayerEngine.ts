@@ -1045,9 +1045,13 @@ class HybridPlayerEngine {
   }
 
   async syncFromNativeSnapshot(): Promise<void> {
-    if (!Capacitor.isNativePlatform() || this.activeEngine !== 'native_exo') return;
+    if (!Capacitor.isNativePlatform()) return;
     const snap = await zenMediaBridge.getPlaybackSnapshot();
     if (!snap || !snap.active) return;
+
+    // Adopt the native engine even if the web engine state was reset (e.g. after the
+    // app process was killed and restarted by the system while playback continued).
+    this.activeEngine = 'native_exo';
 
     this.nativePosSec = Math.max(0, (snap.positionMs || 0) / 1000);
     this.nativeDurSec = Math.max(0, (snap.durationMs || 0) / 1000);
