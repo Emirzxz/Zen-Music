@@ -129,6 +129,7 @@ public class ZenPlaybackService extends Service {
 
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private final ZenStreamResolver streamResolver = new ZenStreamResolver();
+    private PlaybackStateStore playbackStateStore;
 
     private ExoPlayer exoPlayer;
     private MediaSessionCompat mediaSession;
@@ -158,6 +159,8 @@ public class ZenPlaybackService extends Service {
     private long positionMs = 0L;
 
     private final Runnable progressLoopRunnable = new Runnable() {
+        private int persistCounter = 0;
+
         @Override
         public void run() {
             mainHandler.removeCallbacks(this);
@@ -170,6 +173,13 @@ public class ZenPlaybackService extends Service {
                 durationMs = exoDur;
             }
             emitNativeStateToJs(resolvePlayerStatusString(), null);
+
+            // Persist playback state periodically (~every 5s) so a killed process can resume
+            persistCounter++;
+            if (persistCounter >= 10) {
+                persistCounter = 0;
+                persistCurrentState();
+            }
 
             if (exoPlayer.isPlaying() || exoPlayer.getPlaybackState() == Player.STATE_BUFFERING) {
                 mainHandler.postDelayed(this, 500L);
@@ -214,6 +224,7 @@ public class ZenPlaybackService extends Service {
     public void onCreate() {
         super.onCreate();
         activeInstance = this;
+        playbackStateStore = new PlaybackStateStore(this);
         createNotificationChannel();
         backgroundExecutor = Executors.newFixedThreadPool(2);
         artworkCache = new LruCache<String, Bitmap>(10 * 1024 * 1024) {
@@ -432,6 +443,13 @@ public class ZenPlaybackService extends Service {
     public int onStartCommand(Intent intent, int flags, int startId) {
         String action = intent != null ? intent.getAction() : null;
 
+        // System restarted this service after the app process was killed (swipe-away).
+        // Restore the persisted queue so playback resumes instead of silently stopping.
+        if (intent == null) {
+            restorePersistedState();
+            return START_STICKY;
+        }
+
         if (ACTION_START_NATIVE_QUEUE.equals(action)) {
             QueueLoadRequest req = pendingLoadRequest;
             pendingLoadRequest = null;
@@ -467,6 +485,19 @@ public class ZenPlaybackService extends Service {
 
         publishSessionAndNotification(getCachedArtwork(currentArtworkUrl));
         return START_STICKY;
+    }
+
+    /**
+     * The user swiped the app away from recents. stopWithTask="false" keeps the service
+     * alive, but as an explicit safety net for aggressive OEMs, ensure the foreground
+     * notification is (re)published so the system does not kill the media playback.
+     */
+    @Override
+    public void onTaskRemoved(Intent rootIntent) {
+        super.onTaskRemoved(rootIntent);
+        if (nativeModeActive && exoPlayer != null) {
+            mainHandler.post(() -> publishSessionAndNotification(getCachedArtwork(currentArtworkUrl)));
+        }
     }
 
     public void loadQueueFromPlugin(@NonNull QueueLoadRequest req) {
@@ -515,6 +546,9 @@ public class ZenPlaybackService extends Service {
         // Prefetch upcoming stream URLs so track transitions start instantly without a fresh HTTP probe
         prefetchUpcomingStreams(safeStart);
 
+        // Persist the active queue so playback can be restored if the process is killed
+        persistCurrentState();
+
         maybeExtendRadioInBackground(initial.id, safeStart);
     }
 
@@ -532,6 +566,43 @@ public class ZenPlaybackService extends Service {
         } else {
             streamResolver.prefetch(ids);
         }
+    }
+
+    private void restorePersistedState() {
+        if (playbackStateStore == null) return;
+        ZenPlaybackService.QueueLoadRequest saved = playbackStateStore.restore();
+        if (saved == null) return;
+
+        // The system restarted us after process death — re-apply the saved queue so playback
+        // resumes automatically instead of silently stopping.
+        pendingLoadRequest = saved;
+        applyLoadRequestInternal(saved);
+    }
+
+    private void persistCurrentState() {
+        if (playbackStateStore == null || !nativeModeActive || exoPlayer == null) return;
+        if (nativeQueue.isEmpty()) return;
+        int idx = Math.max(0, Math.min(exoPlayer.getCurrentMediaItemIndex(), nativeQueue.size() - 1));
+        long pos = exoPlayer.getCurrentPosition();
+        playbackStateStore.save(
+                nativeQueue,
+                idx,
+                pos,
+                exoPlayer.getShuffleModeEnabled(),
+                resolveRepeatModeString(exoPlayer.getRepeatMode()),
+                exoPlayer.getVolume(),
+                pauseOnDisconnect,
+                autoplayRadio,
+                backgroundPlayback,
+                exoPlayer.isPlaying()
+        );
+    }
+
+    @NonNull
+    private static String resolveRepeatModeString(int repeatMode) {
+        if (repeatMode == Player.REPEAT_MODE_ONE) return "one";
+        if (repeatMode == Player.REPEAT_MODE_ALL) return "all";
+        return "off";
     }
 
     public void syncQueueFromPlugin(
@@ -651,6 +722,9 @@ public class ZenPlaybackService extends Service {
         mainHandler.post(() -> {
             nativeModeActive = false;
             mainHandler.removeCallbacks(progressLoopRunnable);
+            if (playbackStateStore != null) {
+                playbackStateStore.clear();
+            }
             if (exoPlayer != null) {
                 exoPlayer.stop();
                 exoPlayer.clearMediaItems();
@@ -785,6 +859,9 @@ public class ZenPlaybackService extends Service {
     private void handleStopAction() {
         mainHandler.removeCallbacks(progressLoopRunnable);
         setFallbackLocksHeld(false);
+        if (playbackStateStore != null) {
+            playbackStateStore.clear();
+        }
         if (exoPlayer != null) {
             exoPlayer.stop();
             exoPlayer.clearMediaItems();
