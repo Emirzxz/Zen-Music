@@ -1,8 +1,9 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import '@testing-library/jest-dom/vitest';
 import { App } from '../src/App';
 import { VERIFIED_TRACKS } from '../src/data/api/resilientCatalog';
+import { catalogRepository } from '../src/data/repositories/catalogRepository';
 import { localPersistence } from '../src/data/storage/localPersistence';
 import { libraryActions, libraryStore } from '../src/store/libraryStore';
 import { navigationActions, navigationStore } from '../src/store/navigationStore';
@@ -11,6 +12,9 @@ import { hybridPlayerEngine } from '../src/services/player/hybridPlayerEngine';
 
 describe('Zen-Music Navigation, Library, Queue & Player Lifecycle', () => {
   beforeEach(() => {
+    // Hermetic offline network stub so tests never block on external network latency in CI
+    vi.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('HERMETIC_CI_TEST'));
+    catalogRepository.clearAllCaches();
     localStorage.clear();
     libraryActions.reloadFromStorage();
     navigationActions.setTab('home');
@@ -26,6 +30,10 @@ describe('Zen-Music Navigation, Library, Queue & Player Lifecycle', () => {
     vi.spyOn(hybridPlayerEngine, 'pause').mockImplementation(() => {
       playerStore.setState({ status: 'paused' });
     });
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
   });
 
   it('manages Favorites, Recently Played, Playlists, Search History, and Backup Export/Import', () => {
@@ -90,16 +98,23 @@ describe('Zen-Music Navigation, Library, Queue & Player Lifecycle', () => {
   it('preserves active playback lifecycle across Home -> Search -> Library -> Profile & FullScreen Player', async () => {
     render(<App />);
 
-    await waitFor(() => {
-      expect(screen.getByText(/Sorotan Utama Hari Ini/i)).toBeInTheDocument();
-    });
+    await waitFor(
+      () => {
+        expect(screen.getByText(/Sorotan Utama Hari Ini/i)).toBeInTheDocument();
+      },
+      { timeout: 8000 }
+    );
 
     const sampleTrack = VERIFIED_TRACKS[0];
     await act(async () => {
       await playerActions.playTrack(sampleTrack, VERIFIED_TRACKS.slice(0, 4), 0);
     });
 
-    const miniPlayer = await screen.findByRole('region', { name: /Pemutar Musik Mini/i });
+    const miniPlayer = await screen.findByRole(
+      'region',
+      { name: /Pemutar Musik Mini/i },
+      { timeout: 8000 }
+    );
     expect(miniPlayer).toBeInTheDocument();
 
     // Navigate to Search and run a search query
@@ -110,9 +125,12 @@ describe('Zen-Music Navigation, Library, Queue & Player Lifecycle', () => {
     fireEvent.change(searchInput, { target: { value: 'Tulus' } });
     fireEvent.submit(searchInput.closest('form')!);
 
-    await waitFor(() => {
-      expect(screen.getByText(/Hasil Teratas/i)).toBeInTheDocument();
-    });
+    await waitFor(
+      () => {
+        expect(screen.getByText(/Hasil Teratas/i)).toBeInTheDocument();
+      },
+      { timeout: 8000 }
+    );
     expect(playerStore.getState().currentTrack?.id).toBe(sampleTrack.id);
     expect(playerStore.getState().status).toBe('playing');
 
