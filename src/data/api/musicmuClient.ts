@@ -1,0 +1,225 @@
+import { Capacitor, CapacitorHttp } from '@capacitor/core';
+import type { DataSourceKind } from '../../core/types';
+
+const MUSICMU_DIRECT_URL = 'https://www.musicmu.my.id/api/a';
+
+interface UpstreamResponse {
+  data: unknown;
+  source: DataSourceKind;
+}
+
+let serverProxyBlockedUntil = 0;
+let directBrowserBlockedUntil = 0;
+let lastDetectedSource: DataSourceKind = Capacitor.isNativePlatform()
+  ? 'capacitor_native'
+  : 'musicmu_server';
+
+export function getLastDetectedSource(): DataSourceKind {
+  return lastDetectedSource;
+}
+
+export function resetNetworkCircuitBreakers(): void {
+  serverProxyBlockedUntil = 0;
+  directBrowserBlockedUntil = 0;
+}
+
+async function fetchWithTimeout(
+  url: string,
+  init: RequestInit = {},
+  timeoutMs = 5500
+): Promise<Response> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(url, {
+      ...init,
+      signal: controller.signal,
+    });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/**
+ * Multi-tier transport matching musicmu-scrape.js operations:
+ * 1. Android Native (CapacitorHttp): Direct native HttpURLConnection to musicmu.my.id with Referer header.
+ * 2. Server Proxy (/api/musicmu/*): Executes musicmu-scrape.js directly on the Node server.
+ * 3. Direct Browser Fetch (https://www.musicmu.my.id/api/a): Used if browser CORS permits.
+ */
+export async function requestMusicmuOp(
+  serverEndpoint: string,
+  op: string,
+  params: Record<string, string> = {},
+  options: { method?: 'GET' | 'POST'; body?: Record<string, unknown>; timeoutMs?: number } = {}
+): Promise<UpstreamResponse> {
+  const method = options.method || 'GET';
+  const timeoutMs = options.timeoutMs || 6000;
+
+  // Tier 1: Native Android CapacitorHttp (zero WebView CORS restrictions)
+  if (Capacitor.isNativePlatform()) {
+    try {
+      const response = await CapacitorHttp.request({
+        url: MUSICMU_DIRECT_URL,
+        method,
+        params: method === 'POST' ? { op } : { op, ...params },
+        data: method === 'POST' ? options.body : undefined,
+        connectTimeout: timeoutMs,
+        readTimeout: timeoutMs,
+        headers: {
+          'User-Agent':
+            'Mozilla/5.0 (Linux; Android 14; Zen-Music) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36',
+          Referer: 'https://www.musicmu.my.id/',
+          Accept: 'application/json',
+        },
+      });
+
+      if (response.status >= 200 && response.status < 300 && response.data !== undefined) {
+        const parsed =
+          typeof response.data === 'string' ? JSON.parse(response.data) : response.data;
+        lastDetectedSource = 'capacitor_native';
+        return { data: parsed, source: 'capacitor_native' };
+      }
+    } catch {
+      // Fall through to secondary tiers
+    }
+  }
+
+  // Tier 2: Relative Server Proxy (/api/musicmu/...) backed by musicmu-scrape.js
+  if (Date.now() >= serverProxyBlockedUntil) {
+    try {
+      const qs = new URLSearchParams(params).toString();
+      const relUrl = `/api/musicmu/${serverEndpoint}${qs && method === 'GET' ? `?${qs}` : ''}`;
+      const res = await fetchWithTimeout(
+        relUrl,
+        method === 'POST'
+          ? {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify(options.body || params),
+            }
+          : { method: 'GET' },
+        timeoutMs
+      );
+
+      if (res.ok) {
+        const json = (await res.json()) as { status?: boolean; result?: unknown };
+        if (json && json.status && json.result !== undefined) {
+          lastDetectedSource = 'musicmu_server';
+          return { data: json.result, source: 'musicmu_server' };
+        }
+      } else if (res.status === 503) {
+        serverProxyBlockedUntil = Date.now() + 45_000;
+      }
+    } catch {
+      serverProxyBlockedUntil = Date.now() + 30_000;
+    }
+  }
+
+  // Tier 3: Direct Browser Fetch to https://www.musicmu.my.id/api/a
+  if (Date.now() >= directBrowserBlockedUntil) {
+    try {
+      const directParams = new URLSearchParams(
+        method === 'POST' ? { op } : { op, ...params }
+      ).toString();
+      const res = await fetchWithTimeout(
+        `${MUSICMU_DIRECT_URL}?${directParams}`,
+        method === 'POST'
+          ? {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify(options.body || params),
+            }
+          : { method: 'GET' },
+        timeoutMs
+      );
+      if (res.ok) {
+        const json = await res.json();
+        lastDetectedSource = 'musicmu_direct';
+        return { data: json, source: 'musicmu_direct' };
+      }
+    } catch {
+      directBrowserBlockedUntil = Date.now() + 60_000;
+    }
+  }
+
+  throw new Error('UPSTREAM_MUSICMU_UNAVAILABLE');
+}
+
+/**
+ * Resolves a playable direct audio stream URL for Hybrid Mode (`op=audio`).
+ * Returns null if direct audio stream is unavailable so the player seamlessly uses Official YouTube IFrame.
+ */
+export async function resolveMusicmuAudioStreamUrl(videoId: string): Promise<string | null> {
+  if (!videoId) return null;
+
+  // On Android native, inspect op=audio via CapacitorHttp first
+  if (Capacitor.isNativePlatform()) {
+    try {
+      const response = await CapacitorHttp.request({
+        url: MUSICMU_DIRECT_URL,
+        method: 'GET',
+        params: { op: 'audio', id: videoId },
+        connectTimeout: 6500,
+        readTimeout: 6500,
+        headers: {
+          Referer: 'https://www.musicmu.my.id/',
+        },
+      });
+      if (response.status >= 200 && response.status < 300 && response.data) {
+        const d =
+          typeof response.data === 'string'
+            ? (() => {
+                try {
+                  return JSON.parse(response.data);
+                } catch {
+                  return null;
+                }
+              })()
+            : response.data;
+        if (d && typeof d === 'object') {
+          const direct = d.url || d.audioUrl || d.stream || d.src;
+          if (typeof direct === 'string' && direct.startsWith('http')) {
+            return direct;
+          }
+        }
+        return `${MUSICMU_DIRECT_URL}?op=audio&id=${encodeURIComponent(videoId)}`;
+      }
+    } catch {
+      // Fallback to YouTube IFrame
+    }
+  }
+
+  // If Node server proxy is reachable, use /api/musicmu/audio or /api/musicmu/stream/:id
+  if (Date.now() >= serverProxyBlockedUntil) {
+    try {
+      const res = await fetchWithTimeout(
+        `/api/musicmu/audio?id=${encodeURIComponent(videoId)}`,
+        { method: 'GET' },
+        5000
+      );
+      if (res.ok) {
+        const json = (await res.json()) as {
+          status?: boolean;
+          result?: Record<string, unknown> | string;
+        };
+        if (json?.status && json.result) {
+          if (typeof json.result === 'string' && json.result.startsWith('http')) {
+            return json.result;
+          }
+          if (typeof json.result === 'object') {
+            const candidate =
+              json.result.url || json.result.audioUrl || json.result.stream || json.result.src;
+            if (typeof candidate === 'string' && candidate.startsWith('http')) {
+              return candidate;
+            }
+          }
+        }
+        return `/api/musicmu/stream/${encodeURIComponent(videoId)}`;
+      }
+    } catch {
+      // Ignore and return null so Official YouTube IFrame handles playback cleanly
+    }
+  }
+
+  return null;
+}

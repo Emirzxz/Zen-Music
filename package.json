@@ -1,0 +1,43 @@
+{
+  "name": "zen-music",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Zen-Music — Premium Android Music Streaming Application powered by YouTube & Musicmu",
+  "scripts": {
+    "dev": "vite --host 0.0.0.0 --port 5173",
+    "api": "node server/index.cjs",
+    "start": "node server/index.cjs",
+    "build": "tsc --noEmit && vite build",
+    "cap:sync": "npx cap sync android",
+    "build:android": "npm run build && npx cap sync android",
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@capacitor/android": "^6.2.0",
+    "@capacitor/app": "^6.0.2",
+    "@capacitor/core": "^6.2.0",
+    "@capacitor/status-bar": "^6.0.2",
+    "axios": "^1.7.9",
+    "express": "^4.21.2",
+    "lucide-react": "^0.468.0",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1"
+  },
+  "devDependencies": {
+    "@capacitor/cli": "^6.2.0",
+    "@testing-library/jest-dom": "^6.6.3",
+    "@testing-library/react": "^16.1.0",
+    "@types/node": "^22.10.2",
+    "@types/react": "^18.3.18",
+    "@types/react-dom": "^18.3.5",
+    "@vitejs/plugin-react": "^4.3.4",
+    "autoprefixer": "^10.4.20",
+    "jsdom": "^25.0.1",
+    "postcss": "^8.4.49",
+    "tailwindcss": "^3.4.17",
+    "typescript": "^5.7.2",
+    "vite": "^6.0.5",
+    "vitest": "^2.1.8"
+  }
+}
