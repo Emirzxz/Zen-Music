@@ -11,9 +11,14 @@ concurrency:
   group: android-apk-${{ github.ref }}
   cancel-in-progress: true
 
+permissions:
+  contents: write
+
 jobs:
   build-apk:
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
       - name: Checkout Repository
         uses: actions/checkout@v7
@@ -83,4 +88,5 @@ jobs:
 
             > ⚠️ Versi ini adalah **debug APK**, bukan produksi rilis *release*
             > (*unsigned/non-optimized*), ditujukan untuk pengujian dan demonstrasi.
-          generate_release_notes: true
+          allow_updates: true
+          allow_uploads: true
