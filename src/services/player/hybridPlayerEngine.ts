@@ -1,12 +1,20 @@
+import { Capacitor } from '@capacitor/core';
 import type {
   ActiveStreamEngine,
   PlaybackEnginePreference,
   PlaybackStatus,
+  RepeatMode,
   Track,
 } from '../../core/types';
 import { upgradeThumbnailUrl } from '../../core/formatters';
-import { resolveMusicmuAudioStreamUrl } from '../../data/api/musicmuClient';
-import { zenMediaBridge } from '../../plugins/zenMediaPlugin';
+import {
+  resolveAudioStreamCandidates,
+  resolvePipedAudioStreamUrl,
+} from '../../data/api/musicmuClient';
+import {
+  zenMediaBridge,
+  type NativeTrackPayload,
+} from '../../plugins/zenMediaPlugin';
 
 declare global {
   interface Window {
@@ -49,6 +57,47 @@ export interface EngineCallbacks {
   onRemoteNext: () => void;
   onRemotePrevious: () => void;
   onRemoteTogglePlay: (shouldPlay?: boolean) => void;
+  onNativeTrackTransition?: (trackId: string, queueIndex: number, durationSec: number) => void;
+  onNativeQueueExtended?: (addedTracks: Track[]) => void;
+  onNativeSleepTimerFired?: () => void;
+  onNativeWakeSync?: (snapshot: {
+    trackId: string | null;
+    queueIndex: number;
+    positionSec: number;
+    durationSec: number;
+    status: PlaybackStatus;
+    tracks?: Track[];
+  }) => void;
+}
+
+export interface LoadTrackOptions {
+  autoplay?: boolean;
+  startSeconds?: number;
+  forceYoutubeVideo?: boolean;
+  queue?: Track[];
+  queueIndex?: number;
+  shuffle?: boolean;
+  repeatMode?: RepeatMode;
+}
+
+function toNativeTrack(track: Track): NativeTrackPayload {
+  return {
+    id: track.id,
+    title: track.title,
+    artist: track.artist,
+    artwork: upgradeThumbnailUrl(track.thumbnail, track.id, 'high'),
+    durationSec: track.duration || 0,
+  };
+}
+
+function fromNativeTrack(item: NativeTrackPayload): Track {
+  return {
+    id: item.id,
+    title: item.title,
+    artist: item.artist,
+    thumbnail: item.artwork,
+    duration: item.durationSec || 0,
+  };
 }
 
 class HybridPlayerEngine {
@@ -57,19 +106,33 @@ class HybridPlayerEngine {
   private ytPlayer: YTPlayer | null = null;
   private ytApiPromise: Promise<void> | null = null;
   private ytHostEl: HTMLDivElement | null = null;
-  private activeEngine: ActiveStreamEngine = 'youtube_iframe';
+  private activeEngine: ActiveStreamEngine = Capacitor.isNativePlatform()
+    ? 'native_exo'
+    : 'youtube_iframe';
   private enginePreference: PlaybackEnginePreference = 'hybrid';
+  private backgroundPlaybackEnabled = true;
+  private autoplayRadioEnabled = true;
   private currentTrack: Track | null = null;
+  private latestQueue: Track[] = [];
+  private latestQueueIndex = 0;
+  private latestShuffle = false;
+  private latestRepeatMode: RepeatMode = 'off';
   private status: PlaybackStatus = 'idle';
+  private nativePosSec = 0;
+  private nativeDurSec = 0;
   private volume = 0.9;
   private muted = false;
   private isDucked = false;
   private duckingEnabled = true;
   private pauseOnDisconnect = true;
+  private userPaused = false;
+  private lastPlayingAt = 0;
+  private backgroundHandoffInFlight = false;
   private progressTimer: number | null = null;
   private loadSequenceId = 0;
   private lastAudioDeviceCount: number | null = null;
   private removeNativeListener: (() => void) | null = null;
+  private lifecycleAttached = false;
 
   init(callbacks: EngineCallbacks): void {
     this.callbacks = callbacks;
@@ -77,36 +140,121 @@ class HybridPlayerEngine {
     this.ensureYoutubeHostElement();
     this.setupMediaSessionHandlers();
     this.setupAudioOutputDisconnectWatcher();
+    this.setupBackgroundLifecycleHandlers();
     void this.setupNativeBridgeListener();
   }
 
   configurePreferences(opts: {
     enginePreference: PlaybackEnginePreference;
+    backgroundPlayback: boolean;
+    autoplayRadio: boolean;
     duckingEnabled: boolean;
     pauseOnDisconnect: boolean;
   }): void {
     this.enginePreference = opts.enginePreference;
+    this.backgroundPlaybackEnabled = opts.backgroundPlayback;
+    this.autoplayRadioEnabled = opts.autoplayRadio;
     this.duckingEnabled = opts.duckingEnabled;
     this.pauseOnDisconnect = opts.pauseOnDisconnect;
+
+    if (this.activeEngine === 'native_exo') {
+      void zenMediaBridge.controlNative({
+        pauseOnDisconnect: opts.pauseOnDisconnect,
+        autoplayRadio: opts.autoplayRadio,
+        backgroundPlayback: opts.backgroundPlayback,
+      });
+    } else {
+      void zenMediaBridge.setWebViewBackgroundActive(
+        opts.backgroundPlayback && (this.status === 'playing' || this.status === 'loading')
+      );
+    }
+  }
+
+  syncQueueMetadata(opts: {
+    queue: Track[];
+    queueIndex: number;
+    shuffle: boolean;
+    repeatMode: RepeatMode;
+  }): void {
+    this.latestQueue = opts.queue;
+    this.latestQueueIndex = opts.queueIndex;
+    this.latestShuffle = opts.shuffle;
+    this.latestRepeatMode = opts.repeatMode;
+
+    if (this.activeEngine === 'native_exo' && opts.queue.length > 0) {
+      void zenMediaBridge.syncQueue({
+        tracks: opts.queue.map(toNativeTrack),
+        currentIndex: Math.max(0, Math.min(opts.queueIndex, opts.queue.length - 1)),
+        shuffle: opts.shuffle,
+        repeatMode: opts.repeatMode,
+        autoplayRadio: this.autoplayRadioEnabled,
+      });
+    }
+  }
+
+  syncSleepTimer(targetMs: number | null, sleepAtEndOfTrack: boolean): void {
+    if (Capacitor.isNativePlatform()) {
+      void zenMediaBridge.controlNative({
+        sleepTimerTargetMs: targetMs,
+        sleepAtEndOfTrack,
+      });
+    }
   }
 
   private ensureAudioElement(): HTMLAudioElement {
     if (this.audioEl) return this.audioEl;
     const audio = new Audio();
+    // Critical: Do NOT set audio.crossOrigin = 'anonymous' so cross-origin direct audio
+    // streams & 302 redirects play natively in browser/WebView without CORS rejection.
     audio.preload = 'auto';
-    audio.crossOrigin = 'anonymous';
-    audio.volume = this.muted ? 0 : this.volume;
+    audio.setAttribute('playsinline', 'true');
+    audio.setAttribute('webkit-playsinline', 'true');
+    try {
+      (audio as HTMLAudioElement & { referrerPolicy?: string }).referrerPolicy = 'no-referrer';
+    } catch {
+      // ignore if unsupported in older WebView
+    }
+    audio.volume = this.getEffectiveVolume();
 
     audio.addEventListener('playing', () => {
       if (this.activeEngine !== 'musicmu_audio') return;
+      this.userPaused = false;
+      this.lastPlayingAt = Date.now();
       this.setStatus('playing');
       this.startProgressLoop();
       this.syncMediaSessionState();
     });
 
+    audio.addEventListener('timeupdate', () => {
+      if (this.activeEngine !== 'musicmu_audio') return;
+      const pos = Number.isFinite(audio.currentTime) ? audio.currentTime : 0;
+      const dur = Number.isFinite(audio.duration) && audio.duration > 0
+        ? audio.duration
+        : this.currentTrack?.duration || 0;
+      if (this.status === 'playing') {
+        this.lastPlayingAt = Date.now();
+      }
+      this.callbacks?.onProgress(pos, dur);
+      this.syncPositionStateOnly(pos, dur);
+    });
+
     audio.addEventListener('pause', () => {
       if (this.activeEngine !== 'musicmu_audio') return;
       if (!audio.ended && this.status !== 'loading') {
+        // If browser unexpectedly paused <audio> on tab hide while backgroundPlayback is enabled, resume
+        if (
+          !this.userPaused &&
+          this.backgroundPlaybackEnabled &&
+          typeof document !== 'undefined' &&
+          document.visibilityState === 'hidden'
+        ) {
+          void audio.play().catch(() => {
+            this.setStatus('paused');
+            this.stopProgressLoop();
+            this.syncMediaSessionState();
+          });
+          return;
+        }
         this.setStatus('paused');
         this.stopProgressLoop();
         this.syncMediaSessionState();
@@ -262,13 +410,15 @@ class HybridPlayerEngine {
           onReady: () => {
             window.clearTimeout(timeout);
             this.ytPlayer = player;
-            player.setVolume(Math.round((this.muted ? 0 : this.volume) * 100));
+            player.setVolume(Math.round(this.getEffectiveVolume() * 100));
             resolve(player);
           },
           onStateChange: (ev: { data: number }) => {
             if (this.activeEngine !== 'youtube_iframe' || !window.YT) return;
             const st = window.YT.PlayerState;
             if (ev.data === st.PLAYING) {
+              this.userPaused = false;
+              this.lastPlayingAt = Date.now();
               this.setStatus('playing');
               this.startProgressLoop();
               const dur = player.getDuration?.() || this.currentTrack?.duration || 0;
@@ -276,6 +426,17 @@ class HybridPlayerEngine {
               this.callbacks?.onProgress(pos, dur);
               this.syncMediaSessionState();
             } else if (ev.data === st.PAUSED) {
+              if (this.backgroundHandoffInFlight) return;
+              // Detect automatic visibility-triggered pause by YouTube IFrame when entering background
+              if (
+                !this.userPaused &&
+                this.backgroundPlaybackEnabled &&
+                typeof document !== 'undefined' &&
+                document.visibilityState === 'hidden'
+              ) {
+                void this.handleBackgroundTransition();
+                return;
+              }
               this.setStatus('paused');
               this.stopProgressLoop();
               this.syncMediaSessionState();
@@ -301,33 +462,85 @@ class HybridPlayerEngine {
     });
   }
 
-  async loadTrack(
-    track: Track,
-    options: { autoplay?: boolean; startSeconds?: number; forceYoutubeVideo?: boolean } = {}
-  ): Promise<void> {
+  async loadTrack(track: Track, options: LoadTrackOptions = {}): Promise<void> {
     const seq = ++this.loadSequenceId;
     const autoplay = options.autoplay ?? true;
     const startSec = Math.max(0, options.startSeconds ?? 0);
 
     this.currentTrack = track;
-    this.stopProgressLoop();
-    this.pauseBothSilently();
-
-    if (autoplay) {
-      await zenMediaBridge.requestAudioFocus(this.duckingEnabled);
+    this.userPaused = !autoplay;
+    if (options.queue && options.queue.length > 0) {
+      this.latestQueue = options.queue;
+      this.latestQueueIndex =
+        typeof options.queueIndex === 'number'
+          ? options.queueIndex
+          : Math.max(0, options.queue.findIndex((t) => t.id === track.id));
+    } else if (this.latestQueue.length === 0) {
+      this.latestQueue = [track];
+      this.latestQueueIndex = 0;
     }
+    if (typeof options.shuffle === 'boolean') this.latestShuffle = options.shuffle;
+    if (options.repeatMode) this.latestRepeatMode = options.repeatMode;
+
+    this.stopProgressLoop();
+    this.pauseWebEnginesSilently();
 
     this.setStatus(autoplay ? 'loading' : 'paused');
     this.updateMediaSessionMetadata(track);
 
-    const shouldTryHybridAudio =
+    const shouldTryDirectAudio =
       this.enginePreference === 'hybrid' && !options.forceYoutubeVideo;
 
-    if (shouldTryHybridAudio) {
-      const streamUrl = await resolveMusicmuAudioStreamUrl(track.id);
+    // Tier 1: Android Native Foreground Service + Jetpack Media3 ExoPlayer (100% screen-off proof)
+    if (Capacitor.isNativePlatform() && shouldTryDirectAudio) {
+      await zenMediaBridge.abandonAudioFocus();
+      await zenMediaBridge.setWebViewBackgroundActive(false);
+
+      const queueToLoad = this.latestQueue.length > 0 ? this.latestQueue : [track];
+      const safeIndex = Math.max(
+        0,
+        Math.min(this.latestQueueIndex, queueToLoad.length - 1)
+      );
+      const started = await zenMediaBridge.loadQueue({
+        tracks: queueToLoad.map(toNativeTrack),
+        startIndex: safeIndex,
+        startPositionMs: Math.round(startSec * 1000),
+        autoplay,
+        shuffle: this.latestShuffle,
+        repeatMode: this.latestRepeatMode,
+        volume: this.getEffectiveVolume(),
+        pauseOnDisconnect: this.pauseOnDisconnect,
+        autoplayRadio: this.autoplayRadioEnabled,
+        backgroundPlayback: this.backgroundPlaybackEnabled,
+      });
+
+      if (seq !== this.loadSequenceId) return;
+      if (started) {
+        this.activeEngine = 'native_exo';
+        this.nativePosSec = startSec;
+        this.nativeDurSec = track.duration || 0;
+        this.callbacks?.onEngineResolved('native_exo');
+        return;
+      }
+    }
+
+    // If switching away from native_exo on Android (e.g., Video tab or youtube_official mode), stop native ExoPlayer
+    if (Capacitor.isNativePlatform()) {
+      await zenMediaBridge.stopNativePlayer();
+      await zenMediaBridge.setWebViewBackgroundActive(
+        this.backgroundPlaybackEnabled && autoplay
+      );
+      if (autoplay) {
+        await zenMediaBridge.requestAudioFocus(this.duckingEnabled);
+      }
+    }
+
+    // Tier 2: HTML5 <audio> Direct Stream (background-tab & mobile lock-screen capable)
+    if (shouldTryDirectAudio) {
+      const candidates = await resolveAudioStreamCandidates(track.id);
       if (seq !== this.loadSequenceId) return;
 
-      if (streamUrl) {
+      for (const streamUrl of candidates) {
         const audioPlayed = await this.tryLoadHtmlAudio(streamUrl, startSec, autoplay, seq);
         if (seq !== this.loadSequenceId) return;
         if (audioPlayed) {
@@ -336,21 +549,59 @@ class HybridPlayerEngine {
           return;
         }
       }
+
+      // Secondary browser fallback via Piped audio stream if direct endpoint rejected foreign origin
+      const pipedUrl = await resolvePipedAudioStreamUrl(track.id);
+      if (seq !== this.loadSequenceId) return;
+      if (pipedUrl) {
+        const pipedPlayed = await this.tryLoadHtmlAudio(pipedUrl, startSec, autoplay, seq);
+        if (seq !== this.loadSequenceId) return;
+        if (pipedPlayed) {
+          this.activeEngine = 'musicmu_audio';
+          this.callbacks?.onEngineResolved('musicmu_audio');
+          return;
+        }
+      }
     }
 
+    // Tier 3: Official YouTube IFrame Player
     if (seq !== this.loadSequenceId) return;
     await this.loadIntoYouTubeEngine(track.id, startSec, autoplay, seq);
   }
 
   async switchActiveEngineMode(forceVideo: boolean): Promise<void> {
     if (!this.currentTrack) return;
-    if (forceVideo && this.activeEngine === 'musicmu_audio') {
+    if (forceVideo && this.activeEngine !== 'youtube_iframe') {
       const pos = this.getCurrentPositionSec();
-      const wasPlaying = this.status === 'playing' || this.status === 'loading';
+      const wasPlaying =
+        this.status === 'playing' || this.status === 'loading' || this.status === 'buffering';
       await this.loadTrack(this.currentTrack, {
         autoplay: wasPlaying,
         startSeconds: pos,
         forceYoutubeVideo: true,
+        queue: this.latestQueue,
+        queueIndex: this.latestQueueIndex,
+        shuffle: this.latestShuffle,
+        repeatMode: this.latestRepeatMode,
+      });
+    } else if (
+      !forceVideo &&
+      this.activeEngine === 'youtube_iframe' &&
+      this.enginePreference === 'hybrid' &&
+      Capacitor.isNativePlatform()
+    ) {
+      // Return seamlessly to Native ExoPlayer when leaving Video tab on Android
+      const pos = this.getCurrentPositionSec();
+      const wasPlaying =
+        this.status === 'playing' || this.status === 'loading' || this.status === 'buffering';
+      await this.loadTrack(this.currentTrack, {
+        autoplay: wasPlaying,
+        startSeconds: pos,
+        forceYoutubeVideo: false,
+        queue: this.latestQueue,
+        queueIndex: this.latestQueueIndex,
+        shuffle: this.latestShuffle,
+        repeatMode: this.latestRepeatMode,
       });
     }
   }
@@ -371,20 +622,24 @@ class HybridPlayerEngine {
         resolve(ok);
       };
 
-      const timer = window.setTimeout(() => done(false), 6000);
+      const timer = window.setTimeout(() => done(false), 5500);
+
+      const applySeekIfNeeded = () => {
+        if (startSec > 0) {
+          try {
+            audio.currentTime = startSec;
+          } catch {
+            // Seek will be retried once metadata settles if needed
+          }
+        }
+      };
 
       const onCanPlay = async () => {
         if (seq !== this.loadSequenceId) {
           done(false);
           return;
         }
-        if (startSec > 0 && Number.isFinite(audio.duration) && startSec < audio.duration) {
-          try {
-            audio.currentTime = startSec;
-          } catch {
-            // ignore seek before ready
-          }
-        }
+        applySeekIfNeeded();
         if (!autoplay) {
           this.setStatus('paused');
           done(true);
@@ -444,13 +699,23 @@ class HybridPlayerEngine {
 
   async play(): Promise<void> {
     if (!this.currentTrack) return;
-    await zenMediaBridge.requestAudioFocus(this.duckingEnabled);
+    this.userPaused = false;
+
+    if (this.activeEngine === 'native_exo' && Capacitor.isNativePlatform()) {
+      await zenMediaBridge.controlNative({ play: true });
+      this.setStatus('playing');
+      return;
+    }
+
+    if (Capacitor.isNativePlatform()) {
+      await zenMediaBridge.setWebViewBackgroundActive(this.backgroundPlaybackEnabled);
+      await zenMediaBridge.requestAudioFocus(this.duckingEnabled);
+    }
 
     if (this.activeEngine === 'musicmu_audio' && this.audioEl) {
       try {
         await this.audioEl.play();
       } catch {
-        // Fallback to YouTube if stream expired
         await this.loadIntoYouTubeEngine(
           this.currentTrack.id,
           this.audioEl.currentTime || 0,
@@ -464,16 +729,30 @@ class HybridPlayerEngine {
     if (this.ytPlayer) {
       this.ytPlayer.playVideo();
     } else {
-      await this.loadTrack(this.currentTrack, { autoplay: true });
+      await this.loadTrack(this.currentTrack, {
+        autoplay: true,
+        queue: this.latestQueue,
+        queueIndex: this.latestQueueIndex,
+        shuffle: this.latestShuffle,
+        repeatMode: this.latestRepeatMode,
+      });
     }
   }
 
   pause(): void {
+    this.userPaused = true;
+    if (this.activeEngine === 'native_exo' && Capacitor.isNativePlatform()) {
+      void zenMediaBridge.controlNative({ play: false });
+      this.setStatus('paused');
+      return;
+    }
+
     if (this.activeEngine === 'musicmu_audio' && this.audioEl) {
       this.audioEl.pause();
     } else if (this.ytPlayer) {
       this.ytPlayer.pauseVideo();
     }
+    void zenMediaBridge.setWebViewBackgroundActive(false);
     this.setStatus('paused');
     this.stopProgressLoop();
     this.syncMediaSessionState();
@@ -481,6 +760,14 @@ class HybridPlayerEngine {
 
   seekTo(seconds: number): void {
     const target = Math.max(0, seconds);
+    if (this.activeEngine === 'native_exo' && Capacitor.isNativePlatform()) {
+      this.nativePosSec = target;
+      void zenMediaBridge.controlNative({ seekToMs: Math.round(target * 1000) });
+      const dur = this.getDurationSec();
+      this.callbacks?.onProgress(target, dur);
+      return;
+    }
+
     if (this.activeEngine === 'musicmu_audio' && this.audioEl) {
       try {
         this.audioEl.currentTime = target;
@@ -501,8 +788,27 @@ class HybridPlayerEngine {
     this.applyEffectiveVolume();
   }
 
+  setShuffleAndRepeat(shuffle: boolean, repeatMode: RepeatMode): void {
+    this.latestShuffle = shuffle;
+    this.latestRepeatMode = repeatMode;
+    if (this.activeEngine === 'native_exo' && Capacitor.isNativePlatform()) {
+      void zenMediaBridge.controlNative({ shuffle, repeatMode });
+    }
+  }
+
+  isUsingNativeQueue(): boolean {
+    return this.activeEngine === 'native_exo' && Capacitor.isNativePlatform();
+  }
+
+  private getEffectiveVolume(): number {
+    return this.muted ? 0 : this.isDucked ? this.volume * 0.25 : this.volume;
+  }
+
   private applyEffectiveVolume(): void {
-    const effective = this.muted ? 0 : this.isDucked ? this.volume * 0.25 : this.volume;
+    const effective = this.getEffectiveVolume();
+    if (this.activeEngine === 'native_exo' && Capacitor.isNativePlatform()) {
+      void zenMediaBridge.controlNative({ volume: effective });
+    }
     if (this.audioEl) {
       this.audioEl.volume = effective;
     }
@@ -517,6 +823,9 @@ class HybridPlayerEngine {
   }
 
   getCurrentPositionSec(): number {
+    if (this.activeEngine === 'native_exo') {
+      return this.nativePosSec;
+    }
     if (this.activeEngine === 'musicmu_audio' && this.audioEl) {
       return Number.isFinite(this.audioEl.currentTime) ? this.audioEl.currentTime : 0;
     }
@@ -528,6 +837,9 @@ class HybridPlayerEngine {
   }
 
   getDurationSec(): number {
+    if (this.activeEngine === 'native_exo') {
+      return this.nativeDurSec > 0 ? this.nativeDurSec : this.currentTrack?.duration || 0;
+    }
     if (this.activeEngine === 'musicmu_audio' && this.audioEl) {
       const d = this.audioEl.duration;
       if (Number.isFinite(d) && d > 0) return d;
@@ -539,8 +851,8 @@ class HybridPlayerEngine {
     return this.currentTrack?.duration || 0;
   }
 
-  private pauseBothSilently(): void {
-    if (this.audioEl) {
+  private pauseWebEnginesSilently(): void {
+    if (this.audioEl && (this.audioEl.getAttribute('src') || !this.audioEl.paused)) {
       try {
         this.audioEl.pause();
         this.audioEl.removeAttribute('src');
@@ -560,11 +872,15 @@ class HybridPlayerEngine {
 
   private setStatus(status: PlaybackStatus, errorMessage?: string): void {
     this.status = status;
+    if (status === 'playing') {
+      this.lastPlayingAt = Date.now();
+    }
     this.callbacks?.onStatusChange(status, errorMessage);
   }
 
   private startProgressLoop(): void {
     this.stopProgressLoop();
+    if (this.activeEngine === 'native_exo') return;
     this.progressTimer = window.setInterval(() => {
       const pos = this.getCurrentPositionSec();
       const dur = this.getDurationSec();
@@ -578,6 +894,161 @@ class HybridPlayerEngine {
       window.clearInterval(this.progressTimer);
       this.progressTimer = null;
     }
+  }
+
+  /**
+   * Ensures playback continues uninterrupted when the app enters the background or the screen locks:
+   * - If backgroundPlayback is disabled by the user in Settings, pauses cleanly.
+   * - If playing via YouTube IFrame (e.g. user was watching the Video tab), seamlessly hands off
+   *   at the exact timestamp to Native ExoPlayer (on Android) or Direct HTML5 <audio> (on Web).
+   * - On wake/resume, syncs UI state with the native foreground service snapshot.
+   */
+  private setupBackgroundLifecycleHandlers(): void {
+    if (this.lifecycleAttached || typeof document === 'undefined') return;
+    this.lifecycleAttached = true;
+
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'hidden') {
+        void this.handleBackgroundTransition();
+      } else if (document.visibilityState === 'visible') {
+        void this.syncFromNativeSnapshot();
+      }
+    });
+
+    // Capacitor Android Cordova-bridge lifecycle events (fired even when ZenBackgroundWebView keeps visibility VISIBLE)
+    document.addEventListener('pause', () => {
+      void this.handleBackgroundTransition();
+    });
+    document.addEventListener('resume', () => {
+      void this.syncFromNativeSnapshot();
+    });
+  }
+
+  private async handleBackgroundTransition(): Promise<void> {
+    if (!this.currentTrack) return;
+
+    if (!this.backgroundPlaybackEnabled) {
+      if (this.status === 'playing' || this.status === 'loading' || this.status === 'buffering') {
+        this.pause();
+      }
+      return;
+    }
+
+    // Native ExoPlayer and HTML5 <audio> already run natively in the background
+    if (this.activeEngine === 'native_exo' || this.activeEngine === 'musicmu_audio') {
+      return;
+    }
+
+    // Currently on youtube_iframe: check if actively playing (or auto-paused within last 1.2s by visibilitychange)
+    const recentlyPlaying =
+      !this.userPaused &&
+      (this.status === 'playing' ||
+        this.status === 'loading' ||
+        this.status === 'buffering' ||
+        Date.now() - this.lastPlayingAt < 1200);
+
+    if (!recentlyPlaying || this.backgroundHandoffInFlight) return;
+
+    this.backgroundHandoffInFlight = true;
+    const resumePos = this.getCurrentPositionSec();
+    const track = this.currentTrack;
+
+    try {
+      if (Capacitor.isNativePlatform()) {
+        if (this.enginePreference === 'hybrid') {
+          this.pauseWebEnginesSilently();
+          await zenMediaBridge.abandonAudioFocus();
+          const queueToLoad = this.latestQueue.length > 0 ? this.latestQueue : [track];
+          const safeIndex = Math.max(
+            0,
+            Math.min(this.latestQueueIndex, queueToLoad.length - 1)
+          );
+          const started = await zenMediaBridge.loadQueue({
+            tracks: queueToLoad.map(toNativeTrack),
+            startIndex: safeIndex,
+            startPositionMs: Math.round(resumePos * 1000),
+            autoplay: true,
+            shuffle: this.latestShuffle,
+            repeatMode: this.latestRepeatMode,
+            volume: this.getEffectiveVolume(),
+            pauseOnDisconnect: this.pauseOnDisconnect,
+            autoplayRadio: this.autoplayRadioEnabled,
+            backgroundPlayback: true,
+          });
+          if (started) {
+            this.activeEngine = 'native_exo';
+            this.nativePosSec = resumePos;
+            this.callbacks?.onEngineResolved('native_exo');
+            return;
+          }
+        }
+        // Fallback on Android: keep ZenBackgroundWebView + Foreground Service notification alive
+        await zenMediaBridge.setWebViewBackgroundActive(true);
+        this.ytPlayer?.playVideo();
+        return;
+      }
+
+      // Web / Mobile Browser: try seamless handoff from YouTube IFrame to direct <audio> stream
+      const seq = ++this.loadSequenceId;
+      const candidates = await resolveAudioStreamCandidates(track.id);
+      for (const url of candidates) {
+        const ok = await this.tryLoadHtmlAudio(url, resumePos, true, seq);
+        if (ok) {
+          if (this.ytPlayer) {
+            try {
+              this.ytPlayer.pauseVideo();
+            } catch {
+              // ignore
+            }
+          }
+          this.activeEngine = 'musicmu_audio';
+          this.callbacks?.onEngineResolved('musicmu_audio');
+          return;
+        }
+      }
+
+      const pipedUrl = await resolvePipedAudioStreamUrl(track.id);
+      if (pipedUrl) {
+        const ok = await this.tryLoadHtmlAudio(pipedUrl, resumePos, true, seq);
+        if (ok) {
+          if (this.ytPlayer) {
+            try {
+              this.ytPlayer.pauseVideo();
+            } catch {
+              // ignore
+            }
+          }
+          this.activeEngine = 'musicmu_audio';
+          this.callbacks?.onEngineResolved('musicmu_audio');
+          return;
+        }
+      }
+    } finally {
+      this.backgroundHandoffInFlight = false;
+    }
+  }
+
+  async syncFromNativeSnapshot(): Promise<void> {
+    if (!Capacitor.isNativePlatform() || this.activeEngine !== 'native_exo') return;
+    const snap = await zenMediaBridge.getPlaybackSnapshot();
+    if (!snap || !snap.active) return;
+
+    this.nativePosSec = Math.max(0, (snap.positionMs || 0) / 1000);
+    this.nativeDurSec = Math.max(0, (snap.durationMs || 0) / 1000);
+    this.status = snap.status;
+
+    const syncedTracks = Array.isArray(snap.tracks)
+      ? snap.tracks.map(fromNativeTrack)
+      : undefined;
+
+    this.callbacks?.onNativeWakeSync?.({
+      trackId: snap.trackId,
+      queueIndex: snap.queueIndex,
+      positionSec: this.nativePosSec,
+      durationSec: this.nativeDurSec,
+      status: snap.status,
+      tracks: syncedTracks,
+    });
   }
 
   private setupMediaSessionHandlers(): void {
@@ -639,7 +1110,9 @@ class HybridPlayerEngine {
         // Ignore MediaMetadata errors
       }
     }
-    this.syncMediaSessionState();
+    if (this.activeEngine !== 'native_exo') {
+      this.syncMediaSessionState();
+    }
   }
 
   private syncMediaSessionState(): void {
@@ -656,7 +1129,8 @@ class HybridPlayerEngine {
       this.syncPositionStateOnly(pos, dur);
     }
 
-    if (this.currentTrack) {
+    // Only manually push notification when NOT using native_exo (native_exo manages its own Foreground Notification directly)
+    if (this.currentTrack && this.activeEngine !== 'native_exo') {
       void zenMediaBridge.updateNotification({
         title: this.currentTrack.title,
         artist: this.currentTrack.artist,
@@ -707,6 +1181,7 @@ class HybridPlayerEngine {
     navigator.mediaDevices.addEventListener?.('devicechange', async () => {
       const nextCount = await refreshCount();
       if (
+        this.activeEngine !== 'native_exo' &&
         this.pauseOnDisconnect &&
         this.lastAudioDeviceCount !== null &&
         nextCount !== null &&
@@ -723,35 +1198,112 @@ class HybridPlayerEngine {
     if (this.removeNativeListener) return;
     this.removeNativeListener = await zenMediaBridge.onMediaAction((ev) => {
       switch (ev.action) {
+        case 'nativeState': {
+          if (this.activeEngine !== 'native_exo') return;
+          if (typeof ev.positionMs === 'number') {
+            this.nativePosSec = Math.max(0, ev.positionMs / 1000);
+          }
+          if (typeof ev.durationMs === 'number' && ev.durationMs > 0) {
+            this.nativeDurSec = ev.durationMs / 1000;
+          }
+          if (ev.status) {
+            this.setStatus(ev.status, ev.errorMessage);
+          }
+          this.callbacks?.onProgress(this.nativePosSec, this.getDurationSec());
+          this.syncPositionStateOnly(this.nativePosSec, this.getDurationSec());
+          break;
+        }
+        case 'nativeTrackChanged': {
+          if (this.activeEngine !== 'native_exo' || !ev.trackId) return;
+          this.nativePosSec = 0;
+          this.nativeDurSec =
+            typeof ev.durationMs === 'number' && ev.durationMs > 0
+              ? ev.durationMs / 1000
+              : 0;
+          const match = this.latestQueue.find((t) => t.id === ev.trackId);
+          if (match) {
+            this.currentTrack = match;
+            this.updateMediaSessionMetadata(match);
+          }
+          this.callbacks?.onNativeTrackTransition?.(
+            ev.trackId,
+            typeof ev.queueIndex === 'number' ? ev.queueIndex : 0,
+            this.nativeDurSec
+          );
+          break;
+        }
+        case 'nativeQueueExtended': {
+          if (Array.isArray(ev.addedTracks) && ev.addedTracks.length > 0) {
+            const mapped = ev.addedTracks.map(fromNativeTrack);
+            this.latestQueue = [...this.latestQueue, ...mapped];
+            this.callbacks?.onNativeQueueExtended?.(mapped);
+          }
+          break;
+        }
+        case 'nativeStreamError': {
+          if (this.activeEngine !== 'native_exo') return;
+          // If app is visible in foreground and native stream failed, fall back seamlessly to YouTube IFrame
+          if (
+            this.currentTrack &&
+            typeof document !== 'undefined' &&
+            document.visibilityState === 'visible' &&
+            ev.isForeground !== false
+          ) {
+            void zenMediaBridge.stopNativePlayer();
+            void zenMediaBridge.setWebViewBackgroundActive(this.backgroundPlaybackEnabled);
+            void this.loadIntoYouTubeEngine(
+              this.currentTrack.id,
+              this.nativePosSec,
+              !this.userPaused,
+              ++this.loadSequenceId
+            );
+          } else {
+            this.setStatus('error', ev.errorMessage || 'Gagal memuat stream latar belakang.');
+          }
+          break;
+        }
+        case 'nativeSleepTimerFired': {
+          this.userPaused = true;
+          this.setStatus('paused');
+          this.callbacks?.onNativeSleepTimerFired?.();
+          break;
+        }
         case 'play':
+          if (this.activeEngine === 'native_exo') return;
           this.callbacks?.onRemoteTogglePlay(true);
           break;
         case 'pause':
         case 'audioFocusLoss':
         case 'audioFocusLossTransient':
         case 'becomingNoisy':
+          if (this.activeEngine === 'native_exo') return;
           if (ev.action === 'becomingNoisy' && !this.pauseOnDisconnect) return;
           this.callbacks?.onRemoteTogglePlay(false);
           break;
         case 'audioFocusDuck':
+          if (this.activeEngine === 'native_exo') return;
           if (this.duckingEnabled) {
             this.isDucked = true;
             this.applyEffectiveVolume();
           }
           break;
         case 'audioFocusGain':
+          if (this.activeEngine === 'native_exo') return;
           if (this.isDucked) {
             this.isDucked = false;
             this.applyEffectiveVolume();
           }
           break;
         case 'next':
+          if (this.activeEngine === 'native_exo') return;
           this.callbacks?.onRemoteNext();
           break;
         case 'previous':
+          if (this.activeEngine === 'native_exo') return;
           this.callbacks?.onRemotePrevious();
           break;
         case 'seekTo':
+          if (this.activeEngine === 'native_exo') return;
           if (typeof ev.positionMs === 'number') {
             this.seekTo(ev.positionMs / 1000);
           }
@@ -766,11 +1318,13 @@ class HybridPlayerEngine {
 
   destroy(): void {
     this.stopProgressLoop();
-    this.pauseBothSilently();
+    this.pauseWebEnginesSilently();
     if (this.removeNativeListener) {
       this.removeNativeListener();
       this.removeNativeListener = null;
     }
+    void zenMediaBridge.stopNativePlayer();
+    void zenMediaBridge.setWebViewBackgroundActive(false);
     void zenMediaBridge.abandonAudioFocus();
     void zenMediaBridge.dismissNotification();
   }

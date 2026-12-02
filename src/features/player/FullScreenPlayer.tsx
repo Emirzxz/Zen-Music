@@ -379,9 +379,11 @@ export const FullScreenPlayer: React.FC = () => {
               <div className="flex items-center gap-2 mb-1">
                 <EqualizerBars playing={isPlaying} size="sm" />
                 <span className="text-[10px] font-bold uppercase tracking-widest text-crimson-400">
-                  {activeEngine === 'musicmu_audio'
-                    ? 'Audio Stream • Background Ready'
-                    : 'YouTube Official Player'}
+                  {activeEngine === 'native_exo'
+                    ? 'Android Native Audio • Background Aktif'
+                    : activeEngine === 'musicmu_audio'
+                      ? 'Audio Stream • Background Aktif'
+                      : 'YouTube Official Player'}
                 </span>
               </div>
               <h2 className="text-xl sm:text-2xl font-extrabold text-white truncate">
