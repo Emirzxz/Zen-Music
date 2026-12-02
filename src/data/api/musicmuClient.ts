@@ -248,3 +248,37 @@ export async function resolveMusicmuAudioStreamUrl(videoId: string): Promise<str
   const candidates = await resolveAudioStreamCandidates(videoId);
   return candidates[0] ?? null;
 }
+
+const streamPrefetchCache = new Map<string, Promise<string[] | null>>();
+
+/**
+ * Resolves and caches audio stream candidates for a videoId in the background so
+ * that the next track transition starts instantly without a fresh network round-trip.
+ * Failures are swallowed — on-demand resolution will retry later.
+ */
+export function prefetchAudioStream(videoId: string): void {
+  if (!videoId) return;
+  if (streamPrefetchCache.has(videoId)) return;
+  const p = resolveAudioStreamCandidates(videoId)
+    .then((urls) => (urls.length > 0 ? urls : null))
+    .catch(() => null)
+    .finally(() => {
+      // Drop the entry after resolution so a later request can retry if it failed
+      streamPrefetchCache.delete(videoId);
+    });
+  streamPrefetchCache.set(videoId, p);
+}
+
+/**
+ * Returns a prefetched candidate list if available, otherwise resolves on demand.
+ */
+export async function getPrefetchedOrResolveAudioStream(
+  videoId: string
+): Promise<string[]> {
+  const cached = streamPrefetchCache.get(videoId);
+  if (cached) {
+    const urls = await cached;
+    if (urls && urls.length > 0) return urls;
+  }
+  return resolveAudioStreamCandidates(videoId);
+}

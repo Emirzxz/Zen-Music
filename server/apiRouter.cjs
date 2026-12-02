@@ -228,6 +228,8 @@ function createApiRouter() {
         'User-Agent':
           'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
         Referer: 'https://www.musicmu.my.id/',
+        Accept: '*/*',
+        'Accept-Encoding': 'identity',
       };
       if (req.headers.range) {
         headers.Range = req.headers.range;
@@ -237,8 +239,10 @@ function createApiRouter() {
         method: 'GET',
         params: { op: 'audio', id },
         responseType: 'stream',
-        timeout: 10000,
+        timeout: 30000,
         headers,
+        // Never decompress binary audio — forward raw bytes straight through
+        decompress: false,
         validateStatus: (s) => s >= 200 && s < 400,
       });
 
