@@ -39,7 +39,6 @@ import androidx.media3.common.util.UnstableApi;
 import androidx.media3.datasource.DataSource;
 import androidx.media3.datasource.DefaultDataSource;
 import androidx.media3.datasource.DefaultHttpDataSource;
-import androidx.media3.datasource.FileDataSource;
 import androidx.media3.datasource.ResolvingDataSource;
 import androidx.media3.exoplayer.ExoPlayer;
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory;
@@ -303,12 +302,9 @@ public class ZenPlaybackService extends Service {
                 .setReadTimeoutMs(15000)
                 .setAllowCrossProtocolRedirects(true);
 
-        // DefaultDataSource handles BOTH file:// (offline downloads) and http(s):// URIs,
-        // so ExoPlayer can play local files seamlessly when a track is downloaded.
-        DataSource.Factory dataSourceFactory = new DefaultDataSource.Factory(
-                new FileDataSource.Factory(),
-                httpFactory
-        );
+        // DefaultDataSource handles BOTH file:// (offline downloads) and http(s):// URIs
+        // natively, so ExoPlayer can play local files seamlessly when a track is downloaded.
+        DataSource.Factory dataSourceFactory = new DefaultDataSource.Factory(this, httpFactory);
 
         ResolvingDataSource.Factory resolvingFactory = new ResolvingDataSource.Factory(
                 dataSourceFactory,
