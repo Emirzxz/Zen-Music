@@ -3,6 +3,7 @@ import {
   Bookmark,
   ChevronRight,
   Clock,
+  DownloadCloud,
   Heart,
   ListMusic,
   Plus,
@@ -10,13 +11,14 @@ import {
   X,
 } from 'lucide-react';
 import { libraryActions, useLibraryStore } from '../../store/libraryStore';
+import { downloadActions, initDownloadEventListener, useDownloadStore } from '../../store/downloadStore';
 import { navigationActions } from '../../store/navigationStore';
 import { ArtworkImage } from '../../components/ArtworkImage';
 import { TrackRow } from '../../components/TrackRow';
 import { EmptyState } from '../../components/StateFeedback';
-import { formatRelativeTime } from '../../core/formatters';
+import { formatBytes, formatRelativeTime } from '../../core/formatters';
 
-type LibraryTab = 'all' | 'playlists' | 'saved' | 'recent';
+type LibraryTab = 'all' | 'playlists' | 'saved' | 'recent' | 'downloaded';
 
 export const LibraryPage: React.FC = () => {
   const [tab, setTab] = useState<LibraryTab>('all');
@@ -28,6 +30,13 @@ export const LibraryPage: React.FC = () => {
   const recentTracks = useLibraryStore((s) => s.recentTracks);
   const userPlaylists = useLibraryStore((s) => s.userPlaylists);
   const savedCollections = useLibraryStore((s) => s.savedCollections);
+  const downloadedTracks = useDownloadStore((s) => s.downloadedTracks);
+  const totalDownloadSize = useDownloadStore((s) => s.totalSizeBytes);
+
+  React.useEffect(() => {
+    initDownloadEventListener();
+    void downloadActions.refreshDownloadedTracks();
+  }, []);
 
   const handleCreatePlaylist = (e: React.FormEvent) => {
     e.preventDefault();
@@ -68,6 +77,7 @@ export const LibraryPage: React.FC = () => {
               ['playlists', 'Playlist Saya'],
               ['saved', 'Tersimpan'],
               ['recent', 'Baru Diputar'],
+              ['downloaded', 'Unduhan'],
             ] as Array<[LibraryTab, string]>
           ).map(([id, label]) => (
             <button
@@ -293,6 +303,51 @@ export const LibraryPage: React.FC = () => {
                     subtitleExtra={`${formatRelativeTime(entry.playedAt)} • ${entry.playCount}x`}
                   />
                 ))}
+            </div>
+          )}
+        </section>
+      )}
+
+      {/* Downloaded / Offline Tracks */}
+      {(tab === 'all' || tab === 'downloaded') && (
+        <section className="space-y-3">
+          <div className="flex items-center justify-between">
+            <h2 className="text-base font-bold text-white">Lagu Offline</h2>
+            <span className="text-xs text-zinc-500">
+              {downloadedTracks.length} lagu • {formatBytes(totalDownloadSize)}
+            </span>
+          </div>
+          {downloadedTracks.length === 0 ? (
+            <EmptyState
+              icon={<DownloadCloud className="w-6 h-6" />}
+              title="Belum Ada Lagu Offline"
+              description="Download lagu dari daftar lagu agar dapat diputar kapan saja, bahkan tanpa koneksi internet."
+              actionLabel="Cari Lagu"
+              onAction={() => navigationActions.setTab('search')}
+            />
+          ) : (
+            <div className="space-y-1 rounded-2xl bg-obsidian-800/45 border border-white/[0.05] p-1.5 sm:p-2">
+              {downloadedTracks.map((track, idx) => (
+                <TrackRow
+                  key={`downloaded-${track.videoId}`}
+                  track={{
+                    id: track.videoId,
+                    title: track.title,
+                    artist: track.artist,
+                    duration: track.durationSec,
+                    thumbnail: track.artwork,
+                  }}
+                  contextQueue={downloadedTracks.map((t) => ({
+                    id: t.videoId,
+                    title: t.title,
+                    artist: t.artist,
+                    duration: t.durationSec,
+                    thumbnail: t.artwork,
+                  }))}
+                  index={idx}
+                  subtitleExtra="Offline"
+                />
+              ))}
             </div>
           )}
         </section>

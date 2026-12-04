@@ -62,6 +62,17 @@ export interface NativePlaybackSnapshot {
   tracks?: NativeTrackPayload[];
 }
 
+export interface NativeDownloadedTrack {
+  videoId: string;
+  id: string;
+  title: string;
+  artist: string;
+  artwork: string;
+  durationSec: number;
+  sizeBytes: number;
+  downloadedAt: number;
+}
+
 export type NativeMediaActionEvent = {
   action:
     | 'play'
@@ -79,7 +90,8 @@ export type NativeMediaActionEvent = {
     | 'nativeTrackChanged'
     | 'nativeQueueExtended'
     | 'nativeStreamError'
-    | 'nativeSleepTimerFired';
+    | 'nativeSleepTimerFired'
+    | 'downloadEvent';
   positionMs?: number;
   durationMs?: number;
   status?: 'idle' | 'loading' | 'playing' | 'paused' | 'buffering' | 'error';
@@ -105,6 +117,24 @@ export interface ZenMediaPluginContract {
   requestIgnoreBatteryOptimizations(): Promise<{
     requested: boolean;
     ignoringBatteryOptimizations: boolean;
+  }>;
+  downloadTrack(payload: {
+    videoId: string;
+    title: string;
+    artist: string;
+    artwork: string;
+    durationSec: number;
+  }): Promise<{ started: boolean; status: string; videoId: string }>;
+  cancelDownload(payload: { videoId: string }): Promise<{ cancelled: boolean }>;
+  deleteDownload(payload: { videoId: string }): Promise<{ deleted: boolean }>;
+  getDownloadStatus(payload: { videoId: string }): Promise<{
+    status: string;
+    downloaded: boolean;
+  }>;
+  getDownloadedTracks(): Promise<{
+    tracks: NativeDownloadedTrack[];
+    count: number;
+    totalSizeBytes: number;
   }>;
   addListener(
     eventName: 'mediaAction',
@@ -228,6 +258,70 @@ export const zenMediaBridge = {
       return Boolean(res?.ignoringBatteryOptimizations);
     } catch {
       return false;
+    }
+  },
+
+  async downloadTrack(payload: {
+    videoId: string;
+    title: string;
+    artist: string;
+    artwork: string;
+    durationSec: number;
+  }): Promise<{ started: boolean; status: string }> {
+    if (!Capacitor.isNativePlatform()) return { started: false, status: 'not_supported' };
+    try {
+      const res = await NativeZenMedia.downloadTrack(payload);
+      return { started: Boolean(res?.started), status: res?.status ?? 'not_downloaded' };
+    } catch {
+      return { started: false, status: 'failed' };
+    }
+  },
+
+  async cancelDownload(videoId: string): Promise<boolean> {
+    if (!Capacitor.isNativePlatform()) return false;
+    try {
+      const res = await NativeZenMedia.cancelDownload({ videoId });
+      return Boolean(res?.cancelled);
+    } catch {
+      return false;
+    }
+  },
+
+  async deleteDownload(videoId: string): Promise<boolean> {
+    if (!Capacitor.isNativePlatform()) return false;
+    try {
+      const res = await NativeZenMedia.deleteDownload({ videoId });
+      return Boolean(res?.deleted);
+    } catch {
+      return false;
+    }
+  },
+
+  async getDownloadStatus(videoId: string): Promise<{ status: string; downloaded: boolean }> {
+    if (!Capacitor.isNativePlatform()) return { status: 'not_downloaded', downloaded: false };
+    try {
+      const res = await NativeZenMedia.getDownloadStatus({ videoId });
+      return { status: res?.status ?? 'not_downloaded', downloaded: Boolean(res?.downloaded) };
+    } catch {
+      return { status: 'not_downloaded', downloaded: false };
+    }
+  },
+
+  async getDownloadedTracks(): Promise<{
+    tracks: NativeDownloadedTrack[];
+    count: number;
+    totalSizeBytes: number;
+  }> {
+    if (!Capacitor.isNativePlatform()) return { tracks: [], count: 0, totalSizeBytes: 0 };
+    try {
+      const res = await NativeZenMedia.getDownloadedTracks();
+      return {
+        tracks: Array.isArray(res?.tracks) ? res.tracks : [],
+        count: res?.count ?? 0,
+        totalSizeBytes: res?.totalSizeBytes ?? 0,
+      };
+    } catch {
+      return { tracks: [], count: 0, totalSizeBytes: 0 };
     }
   },
 

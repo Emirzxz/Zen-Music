@@ -21,6 +21,11 @@
 - **Pemutaran Latar Belakang Penuh (Background Playback), Lock Screen, Notifikasi & Audio Focus**:
   - **Android Native Foreground ExoPlayer (`ZenPlaybackService.java` + `androidx.media3`)**: Memutar stream audio langsung di dalam *Foreground Service* native Android (`FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK`) dengan `WakeMode.NETWORK` (`PARTIAL_WAKE_LOCK` + `WifiLock`), perpindahan antrean otomatis (*auto-advance*) saat layar mati, perpanjangan **Autoplay Radio** native di latar belakang, *Sleep Timer* native, serta proteksi optimasi baterai Android.
   - **Hand-Off Otomatis Video ke Background Audio & `ZenBackgroundWebView`**: Beralih mulus pada detik yang sama dari tampilan Video ke mesin audio latar belakang saat aplikasi diminimalkan atau layar dikunci, didukung kontrol penuh di *Lock Screen* & panel notifikasi (`MediaSessionCompat` + Web `navigator.mediaSession`).
+- **Musik Offline (Download & Putar Tanpa Internet)**:
+  - Tombol **Download** di setiap daftar lagu untuk menyimpan audio ke penyimpanan perangkat.
+  - **Pemutaran offline otomatis**: lagu yang sudah di-download diputar dari file lokal via ExoPlayer, tanpa perlu koneksi internet.
+  - Halaman **Unduhan** di Pustaka untuk melihat semua lagu offline, dengan total ukuran penyimpanan.
+  - Status download real-time (men-download / selesai / gagal), bisa dibatalkan atau dihapus.
 - **Pemulihan Status Pemutaran (Restore Playback State)**:
   - Menyimpan lagu aktif, daftar antrean, posisi detik terakhir, *shuffle*, *repeat*, dan volume secara lokal sehingga siap dilanjutkan kapan saja.
 

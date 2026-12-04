@@ -31,8 +31,8 @@ public final class ZenStreamResolver {
     public static final String SCHEME_ZENTRACK = "zentrack";
     public static final String USER_AGENT =
             "Mozilla/5.0 (Linux; Android 14; Zen-Music) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36";
-    private static final String MUSICMU_API_URL = "https://www.musicmu.my.id/api/a";
-    private static final String MUSICMU_REFERER = "https://www.musicmu.my.id/";
+    public static final String MUSICMU_API_URL = "https://www.musicmu.my.id/api/a";
+    public static final String MUSICMU_REFERER = "https://www.musicmu.my.id/";
     private static final long CACHE_TTL_MS = 10L * 60L * 1000L;
 
     private static final String[] PIPED_FALLBACK_INSTANCES = new String[]{
@@ -54,6 +54,13 @@ public final class ZenStreamResolver {
 
     private final ConcurrentHashMap<String, ResolvedStream> streamCache = new ConcurrentHashMap<>();
 
+    @Nullable
+    private ZenDownloadManager downloadManager;
+
+    public void setDownloadManager(@Nullable ZenDownloadManager downloadManager) {
+        this.downloadManager = downloadManager;
+    }
+
     @NonNull
     public static Uri buildTrackUri(@NonNull String videoId) {
         return Uri.parse(SCHEME_ZENTRACK + "://stream/" + Uri.encode(videoId));
@@ -61,6 +68,23 @@ public final class ZenStreamResolver {
 
     public void invalidate(@NonNull String videoId) {
         streamCache.remove(videoId);
+    }
+
+    /**
+     * Resolves and returns the real, directly-streamable audio URL for a videoId
+     * (following redirects and JSON extraction). Used by the download manager to
+     * fetch bytes for offline storage.
+     *
+     * @return the resolved audio URL, or null if resolution failed.
+     */
+    @Nullable
+    public String resolveAudioUrl(@NonNull String videoId) {
+        try {
+            ResolvedStream resolved = resolveForVideoId(videoId.trim());
+            return resolved != null ? resolved.url : null;
+        } catch (Exception e) {
+            return null;
+        }
     }
 
     /**
@@ -92,6 +116,15 @@ public final class ZenStreamResolver {
         String videoId = uri.getLastPathSegment();
         if (videoId == null || videoId.trim().isEmpty()) {
             throw new IOException("Invalid zentrack URI: missing videoId");
+        }
+
+        // Offline playback: if the track is downloaded locally, play the local file
+        // instead of resolving the remote stream. This enables true offline playback.
+        if (downloadManager != null) {
+            Uri localUri = downloadManager.getFileUri(videoId.trim());
+            if (localUri != null) {
+                return dataSpec.withUri(localUri);
+            }
         }
 
         ResolvedStream resolved = resolveForVideoId(videoId.trim());
@@ -353,7 +386,7 @@ public final class ZenStreamResolver {
         return null;
     }
 
-    private static boolean isMusicmuHost(@Nullable String host) {
+    public static boolean isMusicmuHost(@Nullable String host) {
         if (host == null) return false;
         String lower = host.toLowerCase(Locale.US);
         return lower.equals("musicmu.my.id") || lower.endsWith(".musicmu.my.id");
