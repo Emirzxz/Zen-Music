@@ -19,7 +19,6 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write
-      pull_requests: write
     steps:
       - name: Checkout Repository
         uses: actions/checkout@v7
@@ -59,15 +58,12 @@ jobs:
           set -o pipefail
           ./gradlew assembleDebug --no-daemon --stacktrace 2>&1 | tee /tmp/gradle-build.log
 
-      - name: Report Gradle Error to PR
+      - name: Upload Gradle Build Log
         if: failure()
-        run: |
-          PR_NUMBER=${{ github.event.pull_request.number }}
-          if [ -z "$PR_NUMBER" ]; then PR_NUMBER=9; fi
-          tail -120 /tmp/gradle-build.log > /tmp/diag.md
-          gh pr comment "$PR_NUMBER" --body-file /tmp/diag.md
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: gradle-build-log
+          path: /tmp/gradle-build.log
 
       - name: Verify APK Output
         run: ls -lh android/app/build/outputs/apk/debug/app-debug.apk
