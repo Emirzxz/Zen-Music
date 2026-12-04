@@ -61,20 +61,14 @@ jobs:
         run: |
           PR_NUMBER="${{ github.event.pull_request.number }}"
           PR_NUMBER="${PR_NUMBER:-9}"
-          ERRORS=$(grep -iE "error:|e: |cannot find|symbol|\.java:|FAILED|What went wrong|Execution failed" /tmp/gradle-build.log | head -100 || true)
-          if [ -n "$ERRORS" ]; then
-            gh pr comment "$PR_NUMBER" --body "## Gradle build diagnostics
-
-\`\`\`
-$ERRORS
-\`\`\`"
-          else
-            gh pr comment "$PR_NUMBER" --body "## Gradle build failed (no matched error lines). Tail:
-
-\`\`\`
-$(tail -50 /tmp/gradle-build.log)
-\`\`\`"
-          fi
+          {
+            echo "## Gradle build diagnostics"
+            echo ""
+            echo '```'
+            grep -iE "error:|e: |cannot find|symbol|\.java:|FAILED|What went wrong|Execution failed" /tmp/gradle-build.log | head -100 || tail -50 /tmp/gradle-build.log
+            echo '```'
+          } > /tmp/diag.md
+          gh pr comment "$PR_NUMBER" --body-file /tmp/diag.md
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
