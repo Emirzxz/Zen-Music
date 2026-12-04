@@ -11,7 +11,6 @@ import androidx.annotation.Nullable;
 
 import com.getcapacitor.JSObject;
 
-import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.io.BufferedInputStream;
@@ -23,6 +22,7 @@ import java.net.HttpURLConnection;
 import java.net.URL;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.Iterator;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -155,7 +155,7 @@ public final class ZenDownloadManager {
         for (Map.Entry<String, JSONObject> entry : manifest.entrySet()) {
             JSONObject obj = entry.getValue();
             if (obj == null) continue;
-            if (!getDownloadedFile(entry.getKey()).exists()) continue;
+            if (getDownloadedFile(entry.getKey()) == null) continue;
             result.add(new DownloadedTrack(
                     entry.getKey(),
                     obj.optString("title", "Unknown"),
@@ -416,9 +416,9 @@ public final class ZenDownloadManager {
         if (json == null || json.isEmpty()) return manifest;
         try {
             JSONObject root = new JSONObject(json);
-            JSONArray keys = root.keys();
+            Iterator<String> keys = root.keys();
             while (keys.hasNext()) {
-                String key = keys.next().toString();
+                String key = keys.next();
                 JSONObject obj = root.optJSONObject(key);
                 if (obj != null) manifest.put(key, obj);
             }
