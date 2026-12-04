@@ -62,8 +62,8 @@ jobs:
       - name: Report Gradle Error to PR
         if: failure()
         run: |
-          PR_NUMBER="${{ github.event.pull_request.number }}"
-          PR_NUMBER="${PR_NUMBER:-9}"
+          PR_NUMBER=${{ github.event.pull_request.number }}
+          if [ -z "$PR_NUMBER" ]; then PR_NUMBER=9; fi
           {
             echo "## Gradle build diagnostics"
             echo ""
