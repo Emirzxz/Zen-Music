@@ -5,12 +5,14 @@ import android.content.SharedPreferences;
 import android.net.Uri;
 import android.os.Handler;
 import android.os.Looper;
+import android.util.Log;
 
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 
 import com.getcapacitor.JSObject;
 
+import org.json.JSONException;
 import org.json.JSONObject;
 
 import java.io.BufferedInputStream;
@@ -428,11 +430,15 @@ public final class ZenDownloadManager {
     }
 
     private void saveManifest(@NonNull Map<String, JSONObject> manifest) {
-        JSONObject root = new JSONObject();
-        for (Map.Entry<String, JSONObject> entry : manifest.entrySet()) {
-            root.put(entry.getKey(), entry.getValue());
+        try {
+            JSONObject root = new JSONObject();
+            for (Map.Entry<String, JSONObject> entry : manifest.entrySet()) {
+                root.put(entry.getKey(), entry.getValue());
+            }
+            prefs().edit().putString(KEY_MANIFEST, root.toString()).apply();
+        } catch (JSONException e) {
+            Log.w(TAG, "saveManifest failed", e);
         }
-        prefs().edit().putString(KEY_MANIFEST, root.toString()).apply();
     }
 
 }
