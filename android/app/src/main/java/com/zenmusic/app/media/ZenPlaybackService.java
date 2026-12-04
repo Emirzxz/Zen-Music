@@ -36,6 +36,8 @@ import androidx.media3.common.MediaItem;
 import androidx.media3.common.PlaybackException;
 import androidx.media3.common.Player;
 import androidx.media3.common.util.UnstableApi;
+import androidx.media3.datasource.DataSource;
+import androidx.media3.datasource.DefaultDataSource;
 import androidx.media3.datasource.DefaultHttpDataSource;
 import androidx.media3.datasource.ResolvingDataSource;
 import androidx.media3.exoplayer.ExoPlayer;
@@ -130,6 +132,7 @@ public class ZenPlaybackService extends Service {
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private final ZenStreamResolver streamResolver = new ZenStreamResolver();
     private PlaybackStateStore playbackStateStore;
+    private ZenDownloadManager downloadManager;
 
     private ExoPlayer exoPlayer;
     private MediaSessionCompat mediaSession;
@@ -225,6 +228,8 @@ public class ZenPlaybackService extends Service {
         super.onCreate();
         activeInstance = this;
         playbackStateStore = new PlaybackStateStore(this);
+        downloadManager = new ZenDownloadManager(this, streamResolver);
+        streamResolver.setDownloadManager(downloadManager);
         createNotificationChannel();
         backgroundExecutor = Executors.newFixedThreadPool(2);
         artworkCache = new LruCache<String, Bitmap>(10 * 1024 * 1024) {
@@ -297,8 +302,12 @@ public class ZenPlaybackService extends Service {
                 .setReadTimeoutMs(15000)
                 .setAllowCrossProtocolRedirects(true);
 
+        // DefaultDataSource handles BOTH file:// (offline downloads) and http(s):// URIs
+        // natively, so ExoPlayer can play local files seamlessly when a track is downloaded.
+        DataSource.Factory dataSourceFactory = new DefaultDataSource.Factory(this, httpFactory);
+
         ResolvingDataSource.Factory resolvingFactory = new ResolvingDataSource.Factory(
-                httpFactory,
+                dataSourceFactory,
                 streamResolver::resolveDataSpec
         );
 
@@ -1049,6 +1058,11 @@ public class ZenPlaybackService extends Service {
 
     public boolean isForegroundStarted() {
         return foregroundStarted;
+    }
+
+    @Nullable
+    public ZenDownloadManager getDownloadManager() {
+        return downloadManager;
     }
 
     private void publishSessionAndNotification(@Nullable Bitmap artwork) {

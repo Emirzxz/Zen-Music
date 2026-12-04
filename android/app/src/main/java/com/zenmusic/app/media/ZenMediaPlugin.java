@@ -75,6 +75,14 @@ public class ZenMediaPlugin extends Plugin {
         }
     }
 
+    public static void dispatchDownloadEvent(@NonNull JSObject eventPayload) {
+        if (activeInstanceRef == null) return;
+        ZenMediaPlugin instance = activeInstanceRef.get();
+        if (instance != null) {
+            instance.notifyListeners("downloadEvent", eventPayload);
+        }
+    }
+
     private void emitMediaAction(String action, @Nullable Long positionMs) {
         JSObject payload = new JSObject();
         payload.put("action", action);
@@ -396,6 +404,128 @@ public class ZenMediaPlugin extends Plugin {
             @SuppressWarnings("deprecation")
             int ignored = audioManager.abandonAudioFocus(focusChangeListener);
         }
+    }
+
+    @PluginMethod
+    public void downloadTrack(PluginCall call) {
+        String videoId = call.getString("videoId", "").trim();
+        if (videoId.isEmpty()) {
+            call.resolve(makeResult("started", false, "videoId wajib diisi"));
+            return;
+        }
+        ZenDownloadManager dm = getDownloadManager();
+        if (dm == null) {
+            call.resolve(makeResult("started", false, "Download manager belum siap"));
+            return;
+        }
+        JSObject data = call.getData();
+        String title = call.getString("title", "Lagu");
+        String artist = call.getString("artist", "Unknown");
+        String artwork = call.getString("artwork", "");
+        long durationSec = readLong(data, "durationSec", 0L);
+
+        ZenDownloadManager.Status status = dm.downloadTrack(videoId, title, artist, artwork, durationSec);
+        JSObject ret = new JSObject();
+        ret.put("started", status == ZenDownloadManager.Status.DOWNLOADING);
+        ret.put("status", status.name().toLowerCase());
+        ret.put("videoId", videoId);
+        call.resolve(ret);
+    }
+
+    @PluginMethod
+    public void cancelDownload(PluginCall call) {
+        String videoId = call.getString("videoId", "").trim();
+        if (videoId.isEmpty()) {
+            call.resolve(makeResult("cancelled", false));
+            return;
+        }
+        ZenDownloadManager dm = getDownloadManager();
+        if (dm != null) dm.cancelDownload(videoId);
+        JSObject ret = new JSObject();
+        ret.put("cancelled", true);
+        ret.put("videoId", videoId);
+        call.resolve(ret);
+    }
+
+    @PluginMethod
+    public void deleteDownload(PluginCall call) {
+        String videoId = call.getString("videoId", "").trim();
+        if (videoId.isEmpty()) {
+            call.resolve(makeResult("deleted", false));
+            return;
+        }
+        ZenDownloadManager dm = getDownloadManager();
+        boolean deleted = dm != null && dm.deleteDownload(videoId);
+        JSObject ret = new JSObject();
+        ret.put("deleted", deleted);
+        ret.put("videoId", videoId);
+        call.resolve(ret);
+    }
+
+    @PluginMethod
+    public void getDownloadStatus(PluginCall call) {
+        String videoId = call.getString("videoId", "").trim();
+        ZenDownloadManager dm = getDownloadManager();
+        JSObject ret = new JSObject();
+        if (dm == null || videoId.isEmpty()) {
+            ret.put("status", "not_downloaded");
+            ret.put("videoId", videoId);
+            call.resolve(ret);
+            return;
+        }
+        ZenDownloadManager.Status status = dm.getStatus(videoId);
+        ret.put("status", status.name().toLowerCase());
+        ret.put("videoId", videoId);
+        ret.put("downloaded", status == ZenDownloadManager.Status.COMPLETED);
+        call.resolve(ret);
+    }
+
+    @PluginMethod
+    public void getDownloadedTracks(PluginCall call) {
+        ZenDownloadManager dm = getDownloadManager();
+        JSArray tracks = new JSArray();
+        long totalSize = 0L;
+        if (dm != null) {
+            for (ZenDownloadManager.DownloadedTrack t : dm.getAllDownloads()) {
+                JSObject obj = new JSObject();
+                obj.put("videoId", t.videoId);
+                obj.put("id", t.videoId);
+                obj.put("title", t.title);
+                obj.put("artist", t.artist);
+                obj.put("artwork", t.artwork);
+                obj.put("durationSec", t.durationSec);
+                obj.put("sizeBytes", t.sizeBytes);
+                obj.put("downloadedAt", t.downloadedAt);
+                tracks.put(obj);
+                totalSize += t.sizeBytes;
+            }
+        }
+        JSObject ret = new JSObject();
+        ret.put("tracks", tracks);
+        ret.put("count", tracks.length());
+        ret.put("totalSizeBytes", totalSize);
+        call.resolve(ret);
+    }
+
+    @Nullable
+    private ZenDownloadManager getDownloadManager() {
+        ZenPlaybackService service = ZenPlaybackService.getInstance();
+        return service != null ? service.getDownloadManager() : null;
+    }
+
+    @NonNull
+    private static JSObject makeResult(String key, boolean value, String error) {
+        JSObject ret = new JSObject();
+        ret.put(key, value);
+        ret.put("error", error);
+        return ret;
+    }
+
+    @NonNull
+    private static JSObject makeResult(String key, boolean value) {
+        JSObject ret = new JSObject();
+        ret.put(key, value);
+        return ret;
     }
 
     @Override

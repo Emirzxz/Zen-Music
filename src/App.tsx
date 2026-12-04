@@ -4,6 +4,7 @@ import { App as CapApp } from '@capacitor/app';
 import { StatusBar, Style } from '@capacitor/status-bar';
 import { navigationActions, useNavigationStore } from './store/navigationStore';
 import { playerActions, usePlayerStore } from './store/playerStore';
+import { downloadActions, initDownloadEventListener } from './store/downloadStore';
 import { HomePage } from './features/home/HomePage';
 import { SearchPage } from './features/search/SearchPage';
 import { LibraryPage } from './features/library/LibraryPage';
@@ -52,6 +53,8 @@ export const App: React.FC = () => {
 
   useEffect(() => {
     playerActions.initialize();
+    initDownloadEventListener();
+    void downloadActions.refreshDownloadedTracks();
 
     if (Capacitor.isNativePlatform()) {
       void StatusBar.setStyle({ style: Style.Dark }).catch(() => undefined);

@@ -152,6 +152,39 @@ export interface PersistedPlaybackSnapshot {
   savedAt: number;
 }
 
+export type DownloadStatus = 'not_downloaded' | 'downloading' | 'completed' | 'failed';
+
+export interface DownloadedTrack {
+  videoId: string;
+  id: string;
+  title: string;
+  artist: string;
+  artwork: string;
+  durationSec: number;
+  sizeBytes: number;
+  downloadedAt: number;
+}
+
+export interface DownloadEvent {
+  videoId: string;
+  status: DownloadStatus;
+  progress?: number;
+  bytesDownloaded?: number;
+  totalBytes?: number;
+  sizeBytes?: number;
+  title?: string;
+  artist?: string;
+  artwork?: string;
+  durationSec?: number;
+  errorMessage?: string;
+}
+
+export interface DownloadManifest {
+  tracks: DownloadedTrack[];
+  count: number;
+  totalSizeBytes: number;
+}
+
 export interface AppSettings {
   playbackEngine: PlaybackEnginePreference;
   backgroundPlayback: boolean;

@@ -54,7 +54,27 @@ jobs:
 
       - name: Assemble Debug APK
         working-directory: android
-        run: ./gradlew assembleDebug --no-daemon --stacktrace
+        run: |
+          set -o pipefail
+          ./gradlew assembleDebug --no-daemon --stacktrace 2>&1 | tee /tmp/gradle-build.log
+
+      - name: Upload Gradle Build Log
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: gradle-build-log
+          path: /tmp/gradle-build.log
+
+      - name: Push Gradle Log to Branch
+        if: failure()
+        run: |
+          git config user.email "ci@actions.github.com"
+          git config user.name "Zen-Music CI"
+          git checkout -B ci-build-logs
+          cp /tmp/gradle-build.log gradle-build-log.txt
+          git add gradle-build-log.txt
+          git commit -m "ci: gradle build log $(date -u +%Y%m%dT%H%M%S)" || true
+          git push --force origin ci-build-logs:ci-build-logs
 
       - name: Verify APK Output
         run: ls -lh android/app/build/outputs/apk/debug/app-debug.apk

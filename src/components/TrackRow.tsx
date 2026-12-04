@@ -1,9 +1,10 @@
 import React from 'react';
-import { Heart, MoreVertical, Play } from 'lucide-react';
+import { Download, DownloadCloud, Heart, Loader2, MoreVertical, Play } from 'lucide-react';
 import type { Track } from '../core/types';
 import { formatDuration } from '../core/formatters';
 import { usePlayerStore, playerActions } from '../store/playerStore';
 import { useLibraryStore, libraryActions } from '../store/libraryStore';
+import { useDownloadStore, downloadActions } from '../store/downloadStore';
 import { navigationActions } from '../store/navigationStore';
 import { ArtworkImage } from './ArtworkImage';
 import { EqualizerBars } from './EqualizerBars';
@@ -42,6 +43,31 @@ export const TrackRow: React.FC<TrackRowProps> = React.memo(
     const handleMore = (e: React.MouseEvent) => {
       e.stopPropagation();
       navigationActions.openTrackActionSheet(track);
+    };
+
+    const downloadStatus = useDownloadStore((s) => s.statuses[track.id]);
+
+    const handleDownload = (e: React.MouseEvent) => {
+      e.stopPropagation();
+      if (downloadStatus === 'completed') {
+        void downloadActions.deleteDownload(track.id);
+        navigationActions.showToast('Lagu dihapus dari unduhan');
+        return;
+      }
+      if (downloadStatus === 'downloading') {
+        void downloadActions.cancelDownload(track.id);
+        navigationActions.showToast('Download dibatalkan');
+        return;
+      }
+      void downloadActions.downloadTrack(track).then((status) => {
+        if (status === 'completed') {
+          navigationActions.showToast('Lagu berhasil di-download');
+        } else if (status === 'downloading') {
+          navigationActions.showToast('Sedang men-download lagu...');
+        } else {
+          navigationActions.showToast('Gagal men-download lagu');
+        }
+      });
     };
 
     return (
@@ -128,6 +154,31 @@ export const TrackRow: React.FC<TrackRowProps> = React.memo(
         </button>
 
         {rightSlot}
+
+        <button
+          type="button"
+          onClick={handleDownload}
+          aria-label={
+            downloadStatus === 'completed'
+              ? 'Hapus dari unduhan'
+              : downloadStatus === 'downloading'
+                ? 'Batalkan download'
+                : 'Download untuk offline'
+          }
+          className={`p-2 rounded-full transition-colors shrink-0 ${
+            downloadStatus === 'completed' || downloadStatus === 'downloading'
+              ? 'text-crimson-400 hover:bg-crimson-500/10'
+              : 'text-zinc-500 opacity-75 sm:opacity-0 sm:group-hover:opacity-100 hover:text-zinc-200 hover:bg-white/5'
+          }`}
+        >
+          {downloadStatus === 'completed' ? (
+            <Download className="w-4 h-4 fill-current" />
+          ) : downloadStatus === 'downloading' ? (
+            <Loader2 className="w-4 h-4 animate-spin" />
+          ) : (
+            <DownloadCloud className="w-4 h-4" />
+          )}
+        </button>
 
         <button
           type="button"
