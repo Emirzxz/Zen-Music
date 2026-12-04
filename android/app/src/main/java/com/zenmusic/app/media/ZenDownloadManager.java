@@ -42,6 +42,7 @@ import java.util.concurrent.Executors;
  * true offline playback without changing the playback pipeline.</p>
  */
 public final class ZenDownloadManager {
+    private static final String TAG = "ZenDownloadManager";
     private static final String PREFS_NAME = "zenmusic_downloads";
     private static final String KEY_MANIFEST = "download_manifest";
     private static final String DOWNLOADS_DIR = "zenmusic/downloads";
