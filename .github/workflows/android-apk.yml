@@ -54,7 +54,28 @@ jobs:
 
       - name: Assemble Debug APK
         working-directory: android
-        run: ./gradlew assembleDebug --no-daemon --stacktrace
+        run: ./gradlew assembleDebug --no-daemon --stacktrace 2>&1 | tee /tmp/gradle-build.log
+
+      - name: Report Gradle Error to PR
+        if: failure() && github.event.pull_request
+        run: |
+          PR_NUMBER="${{ github.event.pull_request.number }}"
+          ERRORS=$(grep -iE "error:|e: |cannot find|symbol|\.java:|FAILED|What went wrong|Execution failed" /tmp/gradle-build.log | head -100 || true)
+          if [ -n "$ERRORS" ]; then
+            gh pr comment "$PR_NUMBER" --body "## Gradle build diagnostics
+
+\`\`\`
+$ERRORS
+\`\`\`"
+          else
+            gh pr comment "$PR_NUMBER" --body "## Gradle build failed (no matched error lines). Tail:
+
+\`\`\`
+$(tail -50 /tmp/gradle-build.log)
+\`\`\`"
+          fi
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Verify APK Output
         run: ls -lh android/app/build/outputs/apk/debug/app-debug.apk
