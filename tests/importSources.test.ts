@@ -3,6 +3,8 @@ import { localBackupSource } from '../src/data/import/sources/localBackup';
 import { parseYouTubePlaylistRef, youtubeMusicSource } from '../src/data/import/sources/youtubeMusic';
 import {
   SpotifyError,
+  isSpotifyConnected,
+  parseSpotifyPlaylistRef,
   getSpotifyClientId,
   handleSpotifyCallback,
   setSpotifyClientId,
@@ -102,6 +104,8 @@ describe('sources.spotify', () => {
     const url = await startSpotifyOAuth();
     expect(url).toContain('accounts.spotify.com/authorize');
     expect(url).toContain('code_challenge_method=S256');
+    expect(url).toContain('scope=playlist-read-private');
+    expect(url).toContain('redirect_uri=zenmusic%3A%2F%2Foauth-callback');
     openSpy.mockRestore();
   });
 
@@ -188,7 +192,7 @@ describe('sources.spotify', () => {
       .mockResolvedValueOnce(tracksResp);
     vi.stubGlobal('fetch', fetchSpy);
 
-    const pl = await spotifySource.fetchPlaylist('pl123');
+    const pl = await spotifySource.fetchPlaylist('37i9dQZF1DXcBWIGoYBL5J');
     expect(pl.name).toBe('My PL');
     expect(pl.songs).toHaveLength(1);
     expect(pl.songs[0].title).toBe('Song');
@@ -222,5 +226,62 @@ describe('sources.spotify', () => {
 
   it('reports clear error when not connected', async () => {
     await expect(spotifySource.listPlaylists()).rejects.toBeInstanceOf(SpotifyError);
+  });
+
+  it('parses Spotify playlist URLs and ids', () => {
+    expect(parseSpotifyPlaylistRef('https://open.spotify.com/playlist/37i9dQZF1DXcBWIGoYBL5J')).toBe('37i9dQZF1DXcBWIGoYBL5J');
+    expect(parseSpotifyPlaylistRef('https://open.spotify.com/intl-id/playlist/abc123')).toBe('abc123');
+    expect(parseSpotifyPlaylistRef('spotify:playlist:xyz789')).toBe('xyz789');
+    expect(parseSpotifyPlaylistRef('37i9dQZF1DXcBWIGoYBL5J')).toBe('37i9dQZF1DXcBWIGoYBL5J');
+    expect(parseSpotifyPlaylistRef('not a url')).toBeNull();
+  });
+
+  it('surfaces the real API error message on 403', async () => {
+    playlistBackupForClient();
+    localStorage.setItem(
+      'zen_music_spotify_tokens_v1',
+      JSON.stringify({ access_token: 'tok', refresh_token: 'ref', expires_at: Date.now() + 3600_000, scope: '' })
+    );
+    const forbidden = {
+      ok: false,
+      status: 403,
+      json: async () => ({ error: { status: 403, message: 'No scope authorization' } }),
+    };
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(forbidden));
+
+    await expect(spotifySource.listPlaylists()).rejects.toThrow(/No scope authorization/);
+  });
+
+  it('stays connected when access token expired but refresh token exists', () => {
+    localStorage.setItem(
+      'zen_music_spotify_tokens_v1',
+      JSON.stringify({ access_token: 'expired', refresh_token: 'ref', expires_at: Date.now() - 1000, scope: '' })
+    );
+    expect(isSpotifyConnected()).toBe(true);
+  });
+
+  it('fetches a public playlist by URL ref', async () => {
+    playlistBackupForClient();
+    localStorage.setItem(
+      'zen_music_spotify_tokens_v1',
+      JSON.stringify({ access_token: 'tok', refresh_token: 'ref', expires_at: Date.now() + 3600_000, scope: '' })
+    );
+    const metaResp = { ok: true, json: async () => ({ name: 'Public PL', images: [], owner: { display_name: 'Someone' } }) };
+    const tracksResp = {
+      ok: true,
+      json: async () => ({
+        items: [{ track: { id: 't1', name: 'Song', artists: [{ name: 'A' }], duration_ms: 100000, album: { name: 'Al', images: [] } } }],
+        next: null,
+      }),
+    };
+    const fetchSpy = vi.fn().mockResolvedValueOnce(metaResp).mockResolvedValueOnce(tracksResp);
+    vi.stubGlobal('fetch', fetchSpy);
+
+    const pl = await spotifySource.fetchPlaylist('https://open.spotify.com/playlist/PUBID123');
+    expect(pl.name).toBe('Public PL');
+    expect(pl.songs[0].title).toBe('Song');
+    // First fetched URL should be the parsed playlist id.
+    const firstUrl = String(fetchSpy.mock.calls[0][0]);
+    expect(firstUrl).toContain('/playlists/PUBID123');
   });
 });
