@@ -70,6 +70,7 @@ export const ImportPage: React.FC = () => {
   const [spotifyClientId, setClientId] = useState(getSpotifyClientId());
   const [spotifyConnected, setSpotifyConnected] = useState(isSpotifyConnected());
   const [spotifyPlaylists, setSpotifyPlaylists] = useState<ImportedPlaylist[]>([]);
+  const [spotifyUrl, setSpotifyUrl] = useState('');
   const [spotifyOpen, setSpotifyOpen] = useState(false);
   const [ytUrl, setYtUrl] = useState('');
   const [localDragging, setLocalDragging] = useState(false);
@@ -189,6 +190,23 @@ export const ImportPage: React.FC = () => {
     async (pl: ImportedPlaylist) => {
       try {
         const full = await spotifySource.fetchPlaylist(pl.id);
+        await runPreview(full, 'spotify');
+      } catch (e) {
+        const msg = e instanceof Error ? e.message : 'Gagal mengambil playlist Spotify';
+        importActions.setError(msg);
+      }
+    },
+    [runPreview]
+  );
+
+  const handleSpotifyUrlImport = useCallback(
+    async (ref: string) => {
+      if (!ref.trim()) {
+        importActions.setError('Masukkan URL atau ID playlist Spotify');
+        return;
+      }
+      try {
+        const full = await spotifySource.fetchPlaylist(ref);
         await runPreview(full, 'spotify');
       } catch (e) {
         const msg = e instanceof Error ? e.message : 'Gagal mengambil playlist Spotify';
@@ -377,6 +395,31 @@ export const ImportPage: React.FC = () => {
               ))}
             </ul>
           )}
+
+          <div className="pt-1 border-t border-white/[0.07]">
+            <label className="text-xs text-zinc-400 block mb-1">
+              URL / ID playlist publik
+            </label>
+            <div className="flex gap-2">
+              <input
+                value={spotifyUrl}
+                onChange={(e) => setSpotifyUrl(e.target.value)}
+                placeholder="https://open.spotify.com/playlist/…"
+                className="flex-1 min-w-0 px-3.5 py-2.5 rounded-xl bg-obsidian-900 text-sm text-white placeholder-zinc-500 outline-none border border-white/[0.07] focus:border-emerald-500"
+              />
+              <button
+                type="button"
+                onClick={() => void handleSpotifyUrlImport(spotifyUrl)}
+                disabled={!spotifyConnected || !spotifyUrl.trim()}
+                className="px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-sm font-semibold disabled:opacity-50 whitespace-nowrap"
+              >
+                Impor
+              </button>
+            </div>
+            <p className="text-[11px] text-zinc-500 mt-1">
+              Playlist publik (milik siapa pun) atau milik akun terhubung. Butuh koneksi Spotify.
+            </p>
+          </div>
         </section>
       )}
 
