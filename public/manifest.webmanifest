@@ -1,0 +1,18 @@
+{
+  "name": "Zen-Music",
+  "short_name": "Zen-Music",
+  "description": "Aplikasi streaming musik premium berbasis katalog YouTube.",
+  "start_url": "/",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#070709",
+  "theme_color": "#070709",
+  "icons": [
+    {
+      "src": "/zen-icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}
