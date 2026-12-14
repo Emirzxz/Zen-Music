@@ -8,6 +8,7 @@ import {
   ListMusic,
   Plus,
   Trash2,
+  Upload,
   X,
 } from 'lucide-react';
 import { libraryActions, useLibraryStore } from '../../store/libraryStore';
@@ -126,6 +127,23 @@ export const LibraryPage: React.FC = () => {
               <h2 className="text-base font-bold text-white">Baru Diputar</h2>
               <p className="text-xs text-zinc-400 mt-0.5">
                 {recentTracks.length} riwayat pemutaran
+              </p>
+            </div>
+            <ChevronRight className="w-5 h-5 text-zinc-400 shrink-0" />
+          </button>
+
+          <button
+            type="button"
+            onClick={() => navigationActions.openImport()}
+            className="flex items-center gap-4 p-4 rounded-2xl bg-gradient-to-br from-emerald-900/40 via-obsidian-800 to-obsidian-800 border border-emerald-500/25 hover:border-emerald-500/45 transition-all text-left"
+          >
+            <div className="w-14 h-14 rounded-2xl bg-gradient-to-br from-emerald-500 to-emerald-800 flex items-center justify-center text-white shadow-emerald-600 shrink-0">
+              <Upload className="w-6 h-6" />
+            </div>
+            <div className="flex-1 min-w-0">
+              <h2 className="text-base font-bold text-white">Impor Playlist</h2>
+              <p className="text-xs text-zinc-300 mt-0.5">
+                Dari Backup Lokal, Spotify, atau YouTube Music
               </p>
             </div>
             <ChevronRight className="w-5 h-5 text-zinc-400 shrink-0" />

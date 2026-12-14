@@ -18,6 +18,7 @@ import {
   RemotePlaylistView,
 } from './features/catalog/CatalogDetailViews';
 import { ProfileSettingsPage } from './features/profile/ProfileSettingsPage';
+import { ImportPage } from './features/import/ImportPage';
 import { MiniPlayer } from './features/player/MiniPlayer';
 import { FullScreenPlayer } from './features/player/FullScreenPlayer';
 import { QueueSheet } from './features/player/QueueSheet';
@@ -133,6 +134,8 @@ export const App: React.FC = () => {
           return <LikedSongsView />;
         case 'recently_played':
           return <RecentlyPlayedView />;
+        case 'import':
+          return <ImportPage />;
       }
     }
 

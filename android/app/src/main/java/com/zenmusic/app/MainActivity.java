@@ -27,6 +27,8 @@ public class MainActivity extends BridgeActivity {
         registerPlugin(ZenMediaPlugin.class);
         super.onCreate(savedInstanceState);
 
+        dispatchOAuthCallback(getIntent());
+
         if (getBridge() != null && getBridge().getWebView() != null) {
             WebView webView = getBridge().getWebView();
             webView.setBackgroundColor(Color.parseColor("#070709"));
@@ -62,5 +64,33 @@ public class MainActivity extends BridgeActivity {
                 );
             }
         }
+    }
+
+    /**
+     * Captures Spotify OAuth redirects delivered via the zenmusic:// scheme and
+     * forwards the callback URL to the WebView so the JS layer can exchange the
+     * code for tokens.
+     */
+    @Override
+    protected void onNewIntent(android.content.Intent intent) {
+        super.onNewIntent(intent);
+        dispatchOAuthCallback(intent);
+    }
+
+    private void dispatchOAuthCallback(android.content.Intent intent) {
+        if (intent == null) return;
+        android.net.Uri data = intent.getData();
+        if (data == null || !"zenmusic".equalsIgnoreCase(data.getScheme())) {
+            return;
+        }
+        String url = data.toString();
+        final android.webkit.WebView webView =
+                getBridge() != null ? getBridge().getWebView() : null;
+        if (webView == null) return;
+        // Escape the URL for safe JS string injection.
+        String escaped = url.replace("\\", "\\\\").replace("'", "\\'").replace("\n", "\\n");
+        String js = "(function(){var u='" + escaped + "';"
+                + "window.dispatchEvent(new CustomEvent('spotify-oauth-callback',{detail:{url:u}}));})();";
+        webView.post(() -> webView.evaluateJavascript(js, null));
     }
 }

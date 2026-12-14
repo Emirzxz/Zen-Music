@@ -137,7 +137,8 @@ export type SubViewRoute =
   | { type: 'remote_playlist'; browseId: string; initialTitle?: string; initialThumb?: string }
   | { type: 'user_playlist'; playlistId: string }
   | { type: 'liked_songs' }
-  | { type: 'recently_played' };
+  | { type: 'recently_played' }
+  | { type: 'import' };
 
 export interface PersistedPlaybackSnapshot {
   version: number;
@@ -193,4 +194,5 @@ export interface AppSettings {
   preferVideoInFullscreen: boolean;
   audioFocusDucking: boolean;
   pauseOnHeadsetDisconnect: boolean;
+  spotifyClientId: string;
 }

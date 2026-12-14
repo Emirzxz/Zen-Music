@@ -95,6 +95,10 @@ export const navigationActions = {
     this.pushSubView({ type: 'user_playlist', playlistId });
   },
 
+  openImport(): void {
+    this.pushSubView({ type: 'import' });
+  },
+
   openSearchWithQuery(query: string): void {
     navigationStore.setState({
       activeTab: 'search',

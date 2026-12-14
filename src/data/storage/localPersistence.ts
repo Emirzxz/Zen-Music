@@ -25,6 +25,7 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
   preferVideoInFullscreen: false,
   audioFocusDucking: true,
   pauseOnHeadsetDisconnect: true,
+  spotifyClientId: '',
 };
 
 function readJson<T>(key: string, fallback: T): T {
