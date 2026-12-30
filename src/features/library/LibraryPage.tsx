@@ -18,6 +18,7 @@ import { ArtworkImage } from '../../components/ArtworkImage';
 import { TrackRow } from '../../components/TrackRow';
 import { EmptyState } from '../../components/StateFeedback';
 import { formatBytes, formatRelativeTime } from '../../core/formatters';
+import { ENABLE_SPOTIFY_IMPORT } from '../../core/config';
 
 type LibraryTab = 'all' | 'playlists' | 'saved' | 'recent' | 'downloaded';
 
@@ -143,7 +144,7 @@ export const LibraryPage: React.FC = () => {
             <div className="flex-1 min-w-0">
               <h2 className="text-base font-bold text-white">Impor Playlist</h2>
               <p className="text-xs text-zinc-300 mt-0.5">
-                Dari Backup Lokal, Spotify, atau YouTube Music
+                {ENABLE_SPOTIFY_IMPORT ? "Dari Backup Lokal, Spotify, atau YouTube Music" : "Dari Backup Lokal dan YouTube Music"}
               </p>
             </div>
             <ChevronRight className="w-5 h-5 text-zinc-400 shrink-0" />
