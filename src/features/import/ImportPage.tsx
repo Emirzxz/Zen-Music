@@ -8,8 +8,8 @@ import {
   X,
 } from 'lucide-react';
 import type { ImportedPlaylist, ImportSourceKind } from '../../data/import/types';
+import { ENABLE_SPOTIFY_IMPORT } from '../../core/config';
 import { localBackupSource } from '../../data/import/sources/localBackup';
-import { spotifySource, startSpotifyOAuth, handleSpotifyCallback, getSpotifyClientId, setSpotifyClientId, isSpotifyConnected, clearSpotifyTokens } from '../../data/import/sources/spotify';
 import { youtubeMusicSource } from '../../data/import/sources/youtubeMusic';
 import { buildImportPreview } from '../../data/import/orchestrator';
 import { useImportStore, importActions } from '../../store/importStore';
@@ -67,8 +67,8 @@ export const ImportPage: React.FC = () => {
   const isBusy = useImportStore((s) => s.isBusy);
   const error = useImportStore((s) => s.error);
 
-  const [spotifyClientId, setClientId] = useState(getSpotifyClientId());
-  const [spotifyConnected, setSpotifyConnected] = useState(isSpotifyConnected());
+  const [spotifyClientId, setClientId] = useState('');
+  const [spotifyConnected, setSpotifyConnected] = useState(false);
   const [spotifyPlaylists, setSpotifyPlaylists] = useState<ImportedPlaylist[]>([]);
   const [spotifyUrl, setSpotifyUrl] = useState('');
   const [spotifyOpen, setSpotifyOpen] = useState(false);
@@ -81,23 +81,40 @@ export const ImportPage: React.FC = () => {
   const userPlaylists = useLibraryStore((s) => s.userPlaylists);
 
   // Listen for the Spotify OAuth redirect callback (native deep-link / browser return).
+  // Spotify is loaded dynamically so it is fully excluded from builds where
+  // ENABLE_SPOTIFY_IMPORT is false (the standalone web version).
   useEffect(() => {
-    const onCallback = (e: Event) => {
+    if (!ENABLE_SPOTIFY_IMPORT) return;
+    let mounted = true;
+    void (async () => {
+      try {
+        const spotify = await import('../../data/import/sources/spotify');
+        if (!mounted) return;
+        setClientId(spotify.getSpotifyClientId());
+        setSpotifyConnected(spotify.isSpotifyConnected());
+      } catch {
+        // ignore init errors
+      }
+    })();
+    const onCallback = async (e: Event) => {
       const detail = (e as CustomEvent<{ url: string }>).detail;
       if (!detail?.url) return;
-      void handleSpotifyCallback(detail.url)
-        .then(() => {
-          setSpotifyConnected(true);
-          navigationActions.showToast('Spotify terhubung');
-        })
-        .catch((err: unknown) => {
-          const msg = err instanceof Error ? err.message : 'OAuth Spotify gagal';
-          importActions.setError(msg);
-          navigationActions.showToast(msg);
-        });
+      try {
+        const spotify = await import('../../data/import/sources/spotify');
+        await spotify.handleSpotifyCallback(detail.url);
+        setSpotifyConnected(true);
+        navigationActions.showToast('Spotify terhubung');
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'OAuth Spotify gagal';
+        importActions.setError(msg);
+        navigationActions.showToast(msg);
+      }
     };
     window.addEventListener('spotify-oauth-callback', onCallback);
-    return () => window.removeEventListener('spotify-oauth-callback', onCallback);
+    return () => {
+      mounted = false;
+      window.removeEventListener('spotify-oauth-callback', onCallback);
+    };
   }, []);
 
   const runPreview = useCallback(
@@ -155,15 +172,14 @@ export const ImportPage: React.FC = () => {
     [handleLocalFile]
   );
 
-  // --- Spotify ---
+  // --- Spotify (dynamically loaded; excluded from web build when disabled) ---
   const handleSpotifyConnect = useCallback(async () => {
-    setSpotifyClientId(spotifyClientId);
+    if (!ENABLE_SPOTIFY_IMPORT) return;
+    const spotify = await import('../../data/import/sources/spotify');
+    spotify.setSpotifyClientId(spotifyClientId);
     try {
-      const url = await startSpotifyOAuth();
+      await spotify.startSpotifyOAuth();
       navigationActions.showToast('Buka Spotify untuk otorisasi');
-      // If running in a plain browser, poll for the callback via the opened tab is
-      // not possible; the native layer fires the custom event. Surface the URL.
-      void url;
     } catch (e) {
       const msg = e instanceof Error ? e.message : 'Gagal memulai OAuth Spotify';
       importActions.setError(msg);
@@ -172,12 +188,14 @@ export const ImportPage: React.FC = () => {
   }, [spotifyClientId]);
 
   const handleSpotifyLoadPlaylists = useCallback(async () => {
-    if (!isSpotifyConnected()) {
+    if (!ENABLE_SPOTIFY_IMPORT) return;
+    const spotify = await import('../../data/import/sources/spotify');
+    if (!spotify.isSpotifyConnected()) {
       importActions.setError('Spotify belum terhubung');
       return;
     }
     try {
-      const list = await spotifySource.listPlaylists();
+      const list = await spotify.spotifySource.listPlaylists();
       setSpotifyPlaylists(list);
       importActions.setAvailablePlaylists(list);
     } catch (e) {
@@ -188,8 +206,10 @@ export const ImportPage: React.FC = () => {
 
   const handleSpotifyPlaylist = useCallback(
     async (pl: ImportedPlaylist) => {
+      if (!ENABLE_SPOTIFY_IMPORT) return;
+      const spotify = await import('../../data/import/sources/spotify');
       try {
-        const full = await spotifySource.fetchPlaylist(pl.id);
+        const full = await spotify.spotifySource.fetchPlaylist(pl.id);
         await runPreview(full, 'spotify');
       } catch (e) {
         const msg = e instanceof Error ? e.message : 'Gagal mengambil playlist Spotify';
@@ -201,12 +221,14 @@ export const ImportPage: React.FC = () => {
 
   const handleSpotifyUrlImport = useCallback(
     async (ref: string) => {
+      if (!ENABLE_SPOTIFY_IMPORT) return;
       if (!ref.trim()) {
         importActions.setError('Masukkan URL atau ID playlist Spotify');
         return;
       }
+      const spotify = await import('../../data/import/sources/spotify');
       try {
-        const full = await spotifySource.fetchPlaylist(ref);
+        const full = await spotify.spotifySource.fetchPlaylist(ref);
         await runPreview(full, 'spotify');
       } catch (e) {
         const msg = e instanceof Error ? e.message : 'Gagal mengambil playlist Spotify';
@@ -268,15 +290,17 @@ export const ImportPage: React.FC = () => {
           accent="bg-gradient-to-br from-emerald-500 to-emerald-800"
           onClick={() => fileInputRef.current?.click()}
         />
-        <SourceCard
-          source="spotify"
-          title="Spotify"
-          description="Impor playlist publik via Spotify Web API (OAuth). Hanya metadata, tanpa audio."
-          icon={<Music2 className="w-6 h-6 text-white" />}
-          accent="bg-gradient-to-br from-emerald-400 to-green-700"
-          disabled={!spotifyConnected && !spotifyOpen}
-          onClick={() => setSpotifyOpen((v) => !v)}
-        />
+        {ENABLE_SPOTIFY_IMPORT && (
+          <SourceCard
+            source="spotify"
+            title="Spotify"
+            description="Impor playlist publik via Spotify Web API (OAuth). Hanya metadata, tanpa audio."
+            icon={<Music2 className="w-6 h-6 text-white" />}
+            accent="bg-gradient-to-br from-emerald-400 to-green-700"
+            disabled={!spotifyConnected && !spotifyOpen}
+            onClick={() => setSpotifyOpen((v) => !v)}
+          />
+        )}
         <SourceCard
           source="youtube_music"
           title="YouTube Music"
@@ -321,7 +345,7 @@ export const ImportPage: React.FC = () => {
       </section>
 
       {/* Spotify panel */}
-      {spotifyOpen && (
+      {ENABLE_SPOTIFY_IMPORT && spotifyOpen && (
         <section className="rounded-2xl bg-obsidian-800/50 border border-white/[0.07] p-5 space-y-4">
           <div className="flex items-center justify-between">
             <h3 className="text-sm font-bold text-white">Spotify</h3>
@@ -329,7 +353,8 @@ export const ImportPage: React.FC = () => {
               <button
                 type="button"
                 onClick={() => {
-                  clearSpotifyTokens();
+                  if (!ENABLE_SPOTIFY_IMPORT) return;
+                  void import('../../data/import/sources/spotify').then((m) => m.clearSpotifyTokens());
                   setSpotifyConnected(false);
                   setSpotifyPlaylists([]);
                   navigationActions.showToast('Spotify diputus');

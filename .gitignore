@@ -29,5 +29,6 @@ Thumbs.db
 # Environment & Logs
 .env
 .env.*
+!.env.web-no-spotify
 *.log
 npm-debug.log*
