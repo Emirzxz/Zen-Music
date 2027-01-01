@@ -2,6 +2,7 @@ export type DataSourceKind =
   | 'capacitor_native'
   | 'musicmu_server'
   | 'musicmu_direct'
+  | 'youtube_innertube'
   | 'resilient_catalog';
 
 export interface Track {
