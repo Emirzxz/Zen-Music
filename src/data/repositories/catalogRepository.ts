@@ -8,6 +8,7 @@ import type {
 } from '../../core/types';
 import { LruTtlCache } from '../cache/lruCache';
 import { requestMusicmuOp, resetNetworkCircuitBreakers } from '../api/musicmuClient';
+import { searchYouTube, toSearchResults } from '../api/youtubeSearch';
 import {
   normalizeArtistDetail,
   normalizeHomeFeed,
@@ -118,6 +119,23 @@ export const catalogRepository = {
         }
       } catch {
         // Fallback below
+      }
+
+      // Real browser-side YouTube search. The standalone web build has no
+      // Musicmu server proxy and direct fetch to musicmu.my.id is CORS-blocked,
+      // so fall back to a genuine YouTube Innertube search (no API key, CORS
+      // friendly) instead of the static recommendation list.
+      try {
+        const ytOutcome = await searchYouTube(clean);
+        if (
+          ytOutcome.songs.length > 0 ||
+          ytOutcome.artists.length > 0 ||
+          ytOutcome.playlists.length > 0
+        ) {
+          return toSearchResults(clean, ytOutcome);
+        }
+      } catch {
+        // YouTube search unavailable — fall through to resilient catalog
       }
 
       return getResilientSearchResults(clean);
